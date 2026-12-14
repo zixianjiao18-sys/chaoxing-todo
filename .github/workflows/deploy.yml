@@ -8,8 +8,8 @@ on:
     - cron: "30 3  * * *"   # 北京 11:30
     - cron: "30 10 * * *"   # 北京 18:30
   workflow_dispatch:
-  push:
-    branches: [main]
+  # 注意：故意不监听 push——上传/改文件会触发一堆重复构建，
+  # 要重新部署就在 Actions 页手动点 Run workflow。
 
 permissions:
   contents: read
