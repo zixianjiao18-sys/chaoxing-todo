@@ -63,35 +63,74 @@ object Updater {
         f.parse(s)?.time
     }.getOrNull()
 
-    suspend fun download(ctx: Context, url: String, onProgress: (Int) -> Unit): File =
-        withContext(Dispatchers.IO) {
-            val f = File(ctx.cacheDir, "update.apk")
-            if (f.exists()) f.delete()
-            val conn = URL(url).openConnection() as HttpURLConnection
-            conn.connectTimeout = 15000
-            conn.readTimeout = 60000
-            conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "ChaoxingTodo/1.0")
+    /**
+     * 下载 APK。GitHub 直连在国内只有 20KB/s 量级，这里按顺序试加速镜像，
+     * 第一个能出数据且不慢的就用它；每个源 8 秒内读不到 100KB 就换下一个。
+     */
+    suspend fun download(
+        ctx: Context,
+        url: String,
+        onProgress: (pct: Int, kbPerSec: Long) -> Unit,
+    ): File = withContext(Dispatchers.IO) {
+        var last: Exception? = null
+        for (prefix in MIRRORS) {
+            val real = if (prefix.isEmpty()) url else prefix + url
             try {
-                val total = conn.contentLengthLong
-                conn.inputStream.use { input ->
-                    f.outputStream().use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        var got = 0L
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            got += n
-                            if (total > 0) onProgress(((got * 100) / total).toInt())
+                return@withContext fetch(ctx, real, onProgress)
+            } catch (e: Exception) {
+                last = e
+            }
+        }
+        throw last ?: RuntimeException("下载失败：所有源都没响应")
+    }
+
+    private fun fetch(
+        ctx: Context,
+        url: String,
+        onProgress: (Int, Long) -> Unit,
+    ): File {
+        val f = File(ctx.cacheDir, "update.apk")
+        if (f.exists()) f.delete()
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 10000
+        conn.readTimeout = 20000
+        conn.instanceFollowRedirects = true
+        conn.setRequestProperty("User-Agent", "ChaoxingTodo/1.0")
+        try {
+            val total = conn.contentLengthLong
+            val t0 = System.currentTimeMillis()
+            conn.inputStream.use { input ->
+                f.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var got = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        got += n
+                        val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1)
+                        // got 字节 / elapsed 毫秒 = KB/s（近似，够显示用）
+                        val kb = got / elapsed
+                        if (total > 0) onProgress(((got * 100) / total).toInt(), kb)
+                        // 8 秒还没下到 100KB → 这个源太慢，换下一个
+                        if (elapsed > 8000 && got < 100 * 1024) {
+                            throw RuntimeException("源太慢，换下一个")
                         }
                     }
                 }
-            } finally {
-                conn.disconnect()
             }
-            f
+        } finally {
+            conn.disconnect()
         }
+        return f
+    }
+
+    /** 加速镜像，按实测速度排序；空串 = 直连兜底 */
+    private val MIRRORS = listOf(
+        "https://gh-proxy.com/",
+        "https://ghfast.top/",
+        "",
+    )
 
     /** 拉起系统安装器 */
     fun install(ctx: Context, file: File) {
