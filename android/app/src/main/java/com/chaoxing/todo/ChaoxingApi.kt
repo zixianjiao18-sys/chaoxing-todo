@@ -183,6 +183,12 @@ data class Todo(
     val url: String = "",
 ) {
     val isExam: Boolean get() = kind == "考试"
+    /** 老师批完了 —— App 里直接不显示 */
+    val isFinished: Boolean get() = statusFinished(status)
+    /** 交了但还没批 —— 单独折叠一栏 */
+    val isSubmitted: Boolean get() = statusSubmitted(status)
+    /** 还没交 —— 主列表 */
+    val isTodo: Boolean get() = statusTodo(status)
     /** 排序用：作业看截止，考试看开考 */
     val sortMs: Long get() = parseTime(due)
     /** 倒计时用：考试看结束，作业看截止 */
@@ -271,10 +277,12 @@ class ChaoxingApi {
             val url = java.net.URLDecoder.decode(m.groupValues[1], "UTF-8")
             val title = stripTags(m.groupValues[2])
             val status = stripTags(m.groupValues[3])
-            if (!isPending(status)) continue
+            val pending = statusTodo(status)
 
+            // 已完成的也收着（App 里折叠起来），但不再为它请求详情页：
+            // 26 门课 × 一堆旧作业 = 几百次请求，会拖慢到无法用。
             var due = ""
-            if (url.startsWith("http")) {
+            if (pending && url.startsWith("http")) {
                 due = runCatching { deadlineOf(url) }.getOrDefault("")
             }
             out.add(
@@ -347,10 +355,22 @@ class ChaoxingApi {
     }
 }
 
-private val DONE_WORDS = listOf("已完成", "已提交", "已批阅", "已通过", "已交", "已参加")
+// 学习通作业状态：未交 / 已提交 / 已完成 / 已批阅 / 已通过 …
+// 用户要求：批完的（已完成）不管；已提交但还没批的（待批阅）要留着看
+private val FINISHED_WORDS = listOf("已完成", "已批阅", "已通过", "已评分", "已阅", "已结束")
+private val SUBMITTED_WORDS = listOf("已提交", "待批阅", "已交")
 
-fun isPending(status: String): Boolean {
-    val s = status.trim()
-    if (s.isEmpty()) return true
-    return DONE_WORDS.none { s.contains(it) }
+fun statusFinished(s: String): Boolean {
+    val t = s.trim()
+    if (t.isEmpty()) return false
+    if (t.matches(Regex("""\d+(\.\d+)?"""))) return true      // 考试出分了
+    return FINISHED_WORDS.any { t.contains(it) }
 }
+
+fun statusSubmitted(s: String): Boolean {
+    val t = s.trim()
+    return t.isNotEmpty() && !statusFinished(t) && SUBMITTED_WORDS.any { t.contains(it) }
+}
+
+/** 还需要动手做（没交 / 未开始） */
+fun statusTodo(s: String): Boolean = !statusFinished(s) && !statusSubmitted(s)
