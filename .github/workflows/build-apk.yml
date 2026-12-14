@@ -26,8 +26,25 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
+      # runner 自带 Android SDK，别再装（setup-android 在这里会挂）
+      - name: 准备 Android SDK
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then SDK=/usr/local/lib/android/sdk; fi
+          echo "SDK=$SDK"
+          ls "$SDK" || true
+          echo "--- 已装 platforms ---"
+          ls "$SDK/platforms" 2>/dev/null || true
+
+          SM=$(find "$SDK" -name sdkmanager -type f 2>/dev/null | head -1)
+          echo "sdkmanager=$SM"
+          if [ -n "$SM" ]; then
+            yes | "$SM" --licenses > /dev/null 2>&1 || true
+            "$SM" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
+          fi
+
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
       - name: Gradle
         uses: gradle/actions/setup-gradle@v3
@@ -38,7 +55,7 @@ jobs:
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: 列出台阶产物
+      - name: 列出产物
         run: ls -lh android/app/build/outputs/apk/debug/ || true
 
       - name: 上传 artifact
@@ -48,13 +65,14 @@ jobs:
           path: android/app/build/outputs/apk/debug/*.apk
           retention-days: 30
 
-      - name: 发布到 release（给个固定直链）
+      - name: 发布到 release（固定直链）
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-latest
           name: 学习通待办 APK
           body: |
-            Android 原生 App，顶部切换「作业 / 考试」，按截止时间排序。
-            数据每天自动从学习通同步（见 deploy workflow）。
+            Android 原生 App：顶部切换「作业 / 考试」，按截止时间从近到远排序。
+            数据每天 06:30 / 11:30 / 18:30 自动从学习通同步。
+            安装：手机浏览器打开 APK 直链 → 允许「未知来源」→ 安装。
           files: android/app/build/outputs/apk/debug/app-debug.apk
           make_latest: true
