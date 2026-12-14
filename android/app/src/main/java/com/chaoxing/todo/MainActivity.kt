@@ -5,7 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -208,6 +210,25 @@ fun App() {
     var tab by remember { mutableStateOf(0) }
     var showLogout by remember { mutableStateOf(false) }
 
+    var calOk by remember { mutableStateOf(CalendarSync.hasPermission(ctx)) }
+    var calNote by remember { mutableStateOf<String?>(null) }
+
+    val calPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { res ->
+        val ok = res.values.all { it }
+        calOk = ok
+        if (ok) {
+            scope.launch {
+                calNote = withContext(Dispatchers.IO) {
+                    CalendarSync.sync(ctx, data?.hw.orEmpty() + data?.exam.orEmpty())
+                }
+            }
+        } else {
+            calNote = "没给日历权限，到期不会提醒你"
+        }
+    }
+
     fun fetchAll(p: String, pw: String) {
         if (busy) return
         busy = true
@@ -236,6 +257,13 @@ fun App() {
                 prefs.edit().putString(K_CACHE, payload.toJson()).apply()
                 loggedIn = true
                 note = "抓到 ${res.homework.size} 项作业、${res.exams.size} 场考试"
+
+                // 顺手写进系统日历（提前 24h / 2h 提醒）
+                if (CalendarSync.hasPermission(ctx)) {
+                    calNote = withContext(Dispatchers.IO) {
+                        CalendarSync.sync(ctx, res.homework + res.exams)
+                    }
+                }
             } catch (e: Exception) {
                 error = e.message ?: "抓取失败"
                 if (data == null) loggedIn = false
@@ -351,6 +379,42 @@ fun App() {
         ) {
             TabButton("作业", hwOpen, tab == 0, BLUE, Modifier.weight(1f)) { tab = 0 }
             TabButton("考试", examOpen, tab == 1, PURPLE, Modifier.weight(1f)) { tab = 1 }
+        }
+
+        // 日历提醒：没授权就给个明显的入口，授权了就报一句同步结果
+        if (!calOk) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF1B2430))
+                    .border(1.dp, LINE, RoundedCornerShape(10.dp))
+                    .clickable {
+                        calPermLauncher.launch(
+                            arrayOf(
+                                android.Manifest.permission.READ_CALENDAR,
+                                android.Manifest.permission.WRITE_CALENDAR,
+                            )
+                        )
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("📅", fontSize = 15.sp)
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("开启日历提醒", color = TX, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("把截止时间写进手机日历，提前 24 小时 / 2 小时提醒", color = DIM, fontSize = 11.sp)
+                }
+                Text("开启", color = BLUE, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        } else if (calNote != null) {
+            Text(
+                "📅 $calNote",
+                color = DIM, fontSize = 11.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+            )
         }
 
         Refreshable(busy, { fetchAll(phone, pwd) }, Modifier.weight(1f).fillMaxWidth()) {
