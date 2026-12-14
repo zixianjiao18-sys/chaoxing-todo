@@ -428,7 +428,7 @@ private fun AppContent(
     }
 
     LaunchedEffect(Unit) {
-        updateInfo = withContext(Dispatchers.IO) { Updater.check() }
+        updateInfo = withContext(Dispatchers.IO) { Updater.check(ctx) }
     }
 
     if (!loggedIn) {
