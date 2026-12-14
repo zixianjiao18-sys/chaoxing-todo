@@ -263,7 +263,8 @@ fun App() {
                 data = payload
                 prefs.edit().putString(K_CACHE, payload.toJson()).apply()
                 loggedIn = true
-                note = "抓到 ${res.homework.size} 项作业、${res.exams.size} 场考试"
+                note = "本学期 ${res.courseCount} 门课 · " +
+                        "${res.homework.size} 项作业、${res.exams.size} 场考试"
 
                 // 顺手写进系统日历（提前 24h / 2h 提醒）
                 if (CalendarSync.hasPermission(ctx)) {
