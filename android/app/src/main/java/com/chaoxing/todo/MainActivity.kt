@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,31 +49,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
-// ───────────────────────── 配置 ─────────────────────────
-private const val OWNER = "zixianjiao18-sys"
-private const val REPO = "chaoxing-todo"
-private const val WORKFLOW = "deploy.yml"
-private const val BRANCH = "main"
-private const val DATA_URL = "https://$OWNER.github.io/$REPO/data.json"
-
+// ───────────────────────── 本地存储 ─────────────────────────
 private const val PREFS = "todo"
+private const val K_PHONE = "phone"
+private const val K_PWD = "pwd"
 private const val K_CACHE = "cache"
-private const val K_TOKEN = "gh_token"
 
 // ───────────────────────── 配色 ─────────────────────────
 private val BG = Color(0xFF0B0D12)
@@ -91,38 +90,19 @@ private val CHIP_ON = Color(0xFF2A3040)
 private val GREEN = Color(0xFF4ADE80)
 
 // ───────────────────────── 模型 ─────────────────────────
-data class Todo(
-    val course: String = "",
-    val title: String = "",
-    val due: String = "",
-    val end: String = "",
-    val kind: String = "作业",
-    val status: String = "",
-    val url: String = "",
-) {
-    val isExam: Boolean get() = kind == "考试"
-    val sortMs: Long get() = parseTime(due)
-    val targetMs: Long get() = if (end.isNotBlank()) parseTime(end) else parseTime(due)
-    val label: String get() = if (course.isNotBlank()) course else if (isExam) "考试" else "作业"
-}
-
 data class Payload(val updated: String, val hw: List<Todo>, val exam: List<Todo>)
 
 private data class Entry(val t: Todo, val left: Long, val over: Boolean)
-
-private fun parseTime(s: String): Long =
-    runCatching { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).parse(s)?.time ?: 0L }
-        .getOrDefault(0L)
 
 private fun fmtShort(s: String): String =
     if (s.length >= 16) s.substring(5, 10).replace("-", "/") + " " + s.substring(11) else s
 
 private fun human(ms: Long): String {
     val past = ms < 0
-    val s = abs(ms)
-    val d = s / 86_400_000L
-    val h = (s % 86_400_000L) / 3_600_000L
-    val m = (s % 3_600_000L) / 60_000L
+    val total = abs(ms)
+    val d = total / 86_400_000L
+    val h = (total % 86_400_000L) / 3_600_000L
+    val m = (total % 3_600_000L) / 60_000L
     val t = when {
         d == 0L && h == 0L -> "$m 分钟"
         d == 0L -> "$h 小时"
@@ -130,6 +110,25 @@ private fun human(ms: Long): String {
         else -> "$d 天 $h 小时"
     }
     return (if (past) "逾期 " else "剩 ") + t
+}
+
+private fun Payload.toJson(): String {
+    fun arr(l: List<Todo>): JSONArray {
+        val a = JSONArray()
+        l.forEach { t ->
+            a.put(
+                JSONObject().apply {
+                    put("course", t.course); put("title", t.title); put("due", t.due)
+                    put("end", t.end); put("kind", t.kind); put("status", t.status)
+                    put("url", t.url)
+                }
+            )
+        }
+        return a
+    }
+    return JSONObject().apply {
+        put("updated", updated); put("hw", arr(hw)); put("exam", arr(exam))
+    }.toString()
 }
 
 private fun JSONArray?.toTodoList(): List<Todo> {
@@ -161,42 +160,24 @@ private fun parsePayload(text: String): Payload {
     )
 }
 
-// ───────────────────────── 网络 ─────────────────────────
-private suspend fun fetchJson(url: String): String = withContext(Dispatchers.IO) {
-    val conn = URL(url).openConnection() as HttpURLConnection
-    conn.connectTimeout = 15000
-    conn.readTimeout = 15000
-    conn.requestMethod = "GET"
-    conn.setRequestProperty("User-Agent", "ChaoxingTodo/1.0")
-    conn.setRequestProperty("Cache-Control", "no-cache")
-    try {
-        conn.inputStream.bufferedReader().use { it.readText() }
-    } finally {
-        conn.disconnect()
-    }
-}
+// ───────────────────────── 打开学习通 ─────────────────────────
+private fun openChaoxing(ctx: Context, url: String) {
+    if (url.isBlank()) return
+    val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-/** 调 GitHub API 立刻触发一次抓取；返回是否成功 */
-private suspend fun triggerDispatch(token: String): Boolean = withContext(Dispatchers.IO) {
-    try {
-        val conn = URL(
-            "https://api.github.com/repos/$OWNER/$REPO/actions/workflows/$WORKFLOW/dispatches"
-        ).openConnection() as HttpURLConnection
-        conn.requestMethod = "POST"
-        conn.doOutput = true
-        conn.connectTimeout = 15000
-        conn.readTimeout = 20000
-        conn.setRequestProperty("Authorization", "Bearer $token")
-        conn.setRequestProperty("Accept", "application/vnd.github+json")
-        conn.setRequestProperty("Content-Type", "application/json")
-        conn.setRequestProperty("User-Agent", "ChaoxingTodo/1.0")
-        conn.outputStream.use { it.write("{\"ref\":\"$BRANCH\"}".toByteArray()) }
-        val code = conn.responseCode
-        conn.disconnect()
-        code in 200..299
-    } catch (e: Exception) {
-        false
+    // 装了学习通就优先交给它，点进去直接是那份作业
+    val pkg = "com.chaoxing.mobile"
+    val installed = runCatching { ctx.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+    if (installed) {
+        view.setPackage(pkg)
+        if (view.resolveActivity(ctx.packageManager) != null) {
+            runCatching { ctx.startActivity(view) }
+            return
+        }
+        view.setPackage(null)
     }
+    runCatching { ctx.startActivity(Intent.createChooser(view, "打开作业")) }
 }
 
 // ───────────────────────── Activity ─────────────────────────
@@ -213,81 +194,93 @@ fun App() {
     val scope = rememberCoroutineScope()
     val prefs = remember { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
 
+    var phone by remember { mutableStateOf(prefs.getString(K_PHONE, "") ?: "") }
+    var pwd by remember { mutableStateOf(prefs.getString(K_PWD, "") ?: "") }
+
+    var loggedIn by remember { mutableStateOf(false) }
     var data by remember { mutableStateOf<Payload?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var refreshing by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0f) }
+    var progressText by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
     var tab by remember { mutableStateOf(0) }
-    var token by remember { mutableStateOf(prefs.getString(K_TOKEN, "") ?: "") }
-    var showSettings by remember { mutableStateOf(false) }
+    var showLogout by remember { mutableStateOf(false) }
 
-    fun saveCache(text: String) = prefs.edit().putString(K_CACHE, text).apply()
-
-    // 首次加载：先给缓存，再拉网络
+    // 有缓存凭据 → 自动登录并抓一次
     LaunchedEffect(Unit) {
         prefs.getString(K_CACHE, null)?.let {
-            runCatching { parsePayload(it) }.getOrNull()?.let { p ->
-                data = p
-                loading = false
-            }
+            runCatching { parsePayload(it) }.getOrNull()?.let { p -> data = p }
         }
-        try {
-            val text = fetchJson(DATA_URL)
-            data = parsePayload(text)
-            saveCache(text)
-            note = null
-        } catch (e: Exception) {
-            if (data == null) note = "加载失败：${e.message ?: "网络错误"}"
-        } finally {
-            loading = false
+        val p = prefs.getString(K_PHONE, "").orEmpty()
+        val pw = prefs.getString(K_PWD, "").orEmpty()
+        if (p.isNotBlank() && pw.isNotBlank()) {
+            loggedIn = true
+            fetchAll(p, pw)
         }
     }
 
-    fun doRefresh() {
-        if (refreshing) return
-        refreshing = true
+    fun fetchAll(p: String, pw: String) {
+        if (busy) return
+        busy = true
+        error = null
+        note = null
+        progress = 0f
+        progressText = "正在登录…"
         scope.launch {
+            val api = ChaoxingApi()
             try {
-                val before = data?.updated ?: ""
-
-                // 没配 token：只能重拉（数据新鲜度取决于服务器的定时任务）
-                if (token.isBlank()) {
-                    val text = fetchJson(DATA_URL)
-                    data = parsePayload(text)
-                    saveCache(text)
-                    note = "已重新加载 · 服务器数据 ${data?.updated}（想立即抓学习通请长按标题填 Token）"
-                    return@launch
-                }
-
-                note = "正在让服务器重新抓取学习通…"
-                if (!triggerDispatch(token)) {
-                    note = "触发失败：Token 可能过期或权限不足"
-                    return@launch
-                }
-
-                // 轮询 data.json 的 updated 字段，变了就说明抓完了
-                for (i in 0 until 30) {
-                    delay(8000)
-                    try {
-                        val text = fetchJson(DATA_URL)
-                        val p = parsePayload(text)
-                        if (p.updated != before) {
-                            data = p
-                            saveCache(text)
-                            note = "已更新到 ${p.updated}"
-                            return@launch
-                        }
-                    } catch (_: Exception) {
-                        // 网络抖动，继续等
+                withContext(Dispatchers.IO) { api.login(p, pw) }
+                loggedIn = true
+                progressText = "正在获取课程…"
+                val res = withContext(Dispatchers.IO) {
+                    api.fetchAll { done, total, name ->
+                        progress = if (total == 0) 0f else done.toFloat() / total
+                        progressText = "抓取 $done/$total · $name"
                     }
                 }
-                note = "抓了 4 分钟还没完，稍后再下拉一次"
+                val payload = Payload(
+                    updated = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date()),
+                    hw = res.homework,
+                    exam = res.exams,
+                )
+                data = payload
+                prefs.edit().putString(K_CACHE, payload.toJson()).apply()
+                loggedIn = true
+                note = "抓到 ${res.homework.size} 项作业、${res.exams.size} 场考试"
             } catch (e: Exception) {
-                note = "刷新失败：${e.message}"
+                error = e.message ?: "抓取失败"
+                if (data == null) loggedIn = false
             } finally {
-                refreshing = false
+                busy = false
+                progressText = ""
             }
         }
+    }
+
+    if (!loggedIn) {
+        LoginScreen(
+            phone = phone,
+            pwd = pwd,
+            onPhone = { phone = it },
+            onPwd = { pwd = it },
+            busy = busy,
+            error = error,
+            onLogin = {
+                val p = phone.trim()
+                if (p.length < 5) {
+                    error = "手机号看起来不对"
+                    return@LoginScreen
+                }
+                if (pwd.isBlank()) {
+                    error = "请输入密码"
+                    return@LoginScreen
+                }
+                prefs.edit().putString(K_PHONE, p).putString(K_PWD, pwd).apply()
+                fetchAll(p, pwd)
+            },
+        )
+        return
     }
 
     val hw = data?.hw ?: emptyList()
@@ -296,7 +289,6 @@ fun App() {
 
     Column(Modifier.fillMaxSize().background(BG)) {
 
-        // 标题（长按进设置）
         Row(
             Modifier
                 .fillMaxWidth()
@@ -307,30 +299,48 @@ fun App() {
                 Modifier
                     .weight(1f)
                     .pointerInput(Unit) {
-                        detectTapGestures(onLongPress = { showSettings = true })
+                        detectTapGestures(onLongPress = { showLogout = true })
                     },
             ) {
                 Text("学习通待办", color = TX, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(5.dp))
                 Text(
-                    if (data == null) "正在加载…"
+                    if (data == null) "还没有数据"
                     else "更新于 ${data!!.updated} · 共 ${hw.size + exam.size} 项",
                     color = DIM, fontSize = 12.sp,
                 )
             }
             Text(
-                if (refreshing) "抓取中…" else "刷新",
-                color = if (refreshing) DIM else BLUE,
+                if (busy) "抓取中…" else "刷新",
+                color = if (busy) DIM else BLUE,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable(enabled = !refreshing) { doRefresh() }
+                    .clickable(enabled = !busy) { fetchAll(phone, pwd) }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
 
-        // Tab
+        if (busy) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = BLUE,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(progressText, color = DIM, fontSize = 11.sp)
+            }
+        } else if (note != null || error != null) {
+            Text(
+                error ?: note!!,
+                color = if (error != null) RED else ORANGE,
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+        }
+
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -339,32 +349,22 @@ fun App() {
             TabButton("考试", exam.size, tab == 1, PURPLE, Modifier.weight(1f)) { tab = 1 }
         }
 
-        if (note != null) {
-            Text(
-                note!!,
-                color = if (refreshing) BLUE else ORANGE,
-                fontSize = 12.sp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-            )
-        }
-
-        // 内容：下拉刷新
-        Refreshable(refreshing, ::doRefresh, Modifier.weight(1f).fillMaxWidth()) {
+        Refreshable(busy, { fetchAll(phone, pwd) }, Modifier.weight(1f).fillMaxWidth()) {
             when {
-                loading && data == null -> CenterBox {
+                data == null && busy -> CenterBox {
                     CircularProgressIndicator(color = BLUE)
                 }
 
                 data == null -> CenterBox {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(note ?: "加载失败", color = RED, fontSize = 14.sp)
+                        Text("还没有数据", color = DIM, fontSize = 15.sp)
                         Spacer(Modifier.height(14.dp))
                         Text(
                             "重试", color = BLUE, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(CARD_ON)
-                                .clickable { doRefresh() }
+                                .clickable { fetchAll(phone, pwd) }
                                 .padding(horizontal = 24.dp, vertical = 10.dp),
                         )
                     }
@@ -375,20 +375,130 @@ fun App() {
         }
     }
 
-    if (showSettings) {
-        SettingsDialog(
-            initial = token,
-            onDismiss = { showSettings = false },
-            onSave = { v ->
-                token = v
-                prefs.edit().putString(K_TOKEN, v).apply()
-                showSettings = false
-                note = if (v.isBlank()) "已清空 Token，刷新只会重新加载" else "Token 已保存，下拉即可触发实时抓取"
+    if (showLogout) {
+        AlertDialog(
+            onDismissRequest = { showLogout = false },
+            containerColor = CARD,
+            title = { Text("账号", color = TX, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "当前账号：${phone.replaceRange(3, 7, "****")}\n\n退出后需要重新登录学习通。",
+                    color = DIM, fontSize = 14.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLogout = false
+                    prefs.edit().remove(K_PHONE).remove(K_PWD).remove(K_CACHE).apply()
+                    phone = ""
+                    pwd = ""
+                    data = null
+                    loggedIn = false
+                    error = null
+                    note = null
+                }) { Text("退出登录", color = RED, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogout = false }) { Text("取消", color = DIM) }
             },
         )
     }
 }
 
+// ───────────────────────── 登录页 ─────────────────────────
+@Composable
+private fun LoginScreen(
+    phone: String,
+    pwd: String,
+    onPhone: (String) -> Unit,
+    onPwd: (String) -> Unit,
+    busy: Boolean,
+    error: String?,
+    onLogin: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(BG)
+            .padding(horizontal = 28.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("学习通待办", color = TX, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "登录你的学习通账号，\n自动列出没交的作业和没考的试。",
+            color = DIM, fontSize = 14.sp,
+        )
+        Spacer(Modifier.height(34.dp))
+
+        OutlinedTextField(
+            value = phone,
+            onValueChange = onPhone,
+            label = { Text("手机号") },
+            singleLine = true,
+            enabled = !busy,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Phone,
+                imeAction = ImeAction.Next,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(14.dp))
+        OutlinedTextField(
+            value = pwd,
+            onValueChange = onPwd,
+            label = { Text("密码") },
+            singleLine = true,
+            enabled = !busy,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Done,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (error != null) {
+            Spacer(Modifier.height(14.dp))
+            Text(error, color = RED, fontSize = 13.sp)
+        }
+
+        Spacer(Modifier.height(26.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (busy) CARD_ON else BLUE)
+                .clickable(enabled = !busy) { onLogin() }
+                .padding(vertical = 15.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (busy) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        color = BLUE,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.width(18.dp).height(18.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text("正在登录并抓取…", color = DIM, fontSize = 15.sp)
+                }
+            } else {
+                Text("登录并抓取", color = Color(0xFF08131F), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Spacer(Modifier.height(26.dp))
+        Text(
+            "账号密码只存在这台手机上，直接向学习通请求，不经过任何第三方服务器。\n" +
+                    "所有操作只读，不会修改学习通里的任何数据。",
+            color = Color(0xFF5D6474), fontSize = 11.sp, textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+// ───────────────────────── 组件 ─────────────────────────
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Refreshable(
@@ -404,47 +514,6 @@ private fun Refreshable(
     ) {
         content()
     }
-}
-
-@Composable
-private fun SettingsDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
-    var input by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CARD,
-        title = { Text("刷新设置", color = TX, fontWeight = FontWeight.Bold) },
-        text = {
-            Column {
-                Text(
-                    "填一个 GitHub Token，下拉刷新时 App 会直接触发服务器重新抓学习通，"
-                            + "约 1~2 分钟出结果。不填就只能等服务器每 30 分钟的定时更新。",
-                    color = DIM, fontSize = 13.sp,
-                )
-                Spacer(Modifier.height(14.dp))
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    label = { Text("GitHub Token") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "建议建 fine-grained token：只勾选 chaoxing-todo 这一个仓库的 "
-                            + "Actions: Read and write，有效期设最长。这样即使泄露也只能触发这一个仓库的构建。",
-                    color = DIM, fontSize = 11.sp,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(input.trim()) }) {
-                Text("保存", color = BLUE, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = DIM) }
-        },
-    )
 }
 
 @Composable
@@ -521,16 +590,21 @@ private fun TodoList(list: List<Todo>, tab: Int) {
         return
     }
 
+    // 有截止时间的按时间升序，没抓到的排最后
     val rows = list
-        .sortedBy { it.sortMs }
-        .map { Entry(it, it.targetMs - now, it.targetMs - now < 0) }
+        .sortedWith(compareBy({ if (it.sortMs == 0L) 1 else 0 }, { it.sortMs }))
+        .map {
+            val t = it.targetMs
+            Entry(it, t - now, t > 0L && t < now)
+        }
 
     val groups = listOf(
         "已过期" to rows.filter { it.over },
-        "今天之内" to rows.filter { !it.over && it.left < 86_400_000L },
+        "今天之内" to rows.filter { !it.over && it.t.targetMs > 0L && it.left < 86_400_000L },
         "3 天内" to rows.filter { !it.over && it.left >= 86_400_000L && it.left < 259_200_000L },
         "一周内" to rows.filter { !it.over && it.left >= 259_200_000L && it.left < 604_800_000L },
         "更远" to rows.filter { !it.over && it.left >= 604_800_000L },
+        "截止时间未知" to rows.filter { it.t.targetMs == 0L },
     ).filter { it.second.isNotEmpty() }
 
     LazyColumn(
@@ -563,6 +637,7 @@ private fun TodoCard(t: Todo, left: Long, over: Boolean) {
     val ctx = LocalContext.current
     val accent = when {
         over -> RED
+        t.targetMs == 0L -> DIM
         left < 86_400_000L -> ORANGE
         left < 259_200_000L -> YELLOW
         else -> if (t.isExam) PURPLE else BLUE
@@ -576,14 +651,7 @@ private fun TodoCard(t: Todo, left: Long, over: Boolean) {
             .background(CARD)
             .border(1.dp, LINE, RoundedCornerShape(16.dp))
             .drawBehind { drawRect(color = accent, size = Size(4.dp.toPx(), size.height)) }
-            .clickable(enabled = t.url.isNotBlank()) {
-                runCatching {
-                    ctx.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(t.url))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                }
-            }
+            .clickable { openChaoxing(ctx, t.url) }
             .padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 13.dp),
     ) {
         Column {
@@ -597,7 +665,10 @@ private fun TodoCard(t: Todo, left: Long, over: Boolean) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Text(human(left), color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    if (t.targetMs == 0L) "无截止" else human(left),
+                    color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                )
             }
             Spacer(Modifier.height(7.dp))
             Text(
@@ -611,7 +682,8 @@ private fun TodoCard(t: Todo, left: Long, over: Boolean) {
             Spacer(Modifier.height(9.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    (if (t.isExam) "考试 " else "截止 ") + fmtShort(t.due),
+                    if (t.due.isBlank()) "截止时间未知"
+                    else (if (t.isExam) "考试 " else "截止 ") + fmtShort(t.due),
                     color = DIM,
                     fontSize = 12.sp,
                 )
