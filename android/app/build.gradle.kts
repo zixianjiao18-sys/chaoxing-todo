@@ -35,8 +35,13 @@ android {
         }
         release {
             signingConfig = signingConfigs.getByName("fixed")
-            isMinifyEnabled = false
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // R8 裁剪 + 资源压缩：debug 包 8.4MB → release 约 3MB，下载快一倍多
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 
