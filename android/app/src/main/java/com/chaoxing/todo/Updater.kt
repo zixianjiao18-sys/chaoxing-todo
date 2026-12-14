@@ -29,8 +29,14 @@ object Updater {
 
     data class Info(val url: String, val sizeMb: Double, val releasedAt: String)
 
-    /** 有新版返回信息，否则 null（网络失败也返回 null，静默） */
-    fun check(): Info? {
+    /**
+     * 有新版返回信息，否则 null（网络失败也返回 null，静默）
+     *
+     * 不能拿「编译时间」比 release 的 updated_at —— 上传总比编译晚几分钟，
+     * 刚装完就会判定落后，于是永远提示有更新。
+     * 应该比「本机这个包的安装时间」：release 传得比安装时间晚，才是真有新包。
+     */
+    fun check(ctx: Context): Info? {
         val conn = URL(API).openConnection() as HttpURLConnection
         conn.connectTimeout = 10000
         conn.readTimeout = 12000
@@ -59,8 +65,11 @@ object Updater {
             val size = asset.optLong("size")
 
             val t = isoToMs(updated) ?: return null
-            // 差 2 分钟以上才算新版本，避免时钟误差误报
-            if (t <= BuildConfig.BUILD_TIME + 120_000L) return null
+            val lastUpdate = runCatching {
+                ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime
+            }.getOrNull() ?: 0L
+            // release 比本机安装还新才算有更新；60 秒容差避免时钟误差
+            if (t <= lastUpdate + 60_000L) return null
             return Info(url, size / 1024.0 / 1024.0, updated)
         } catch (e: Exception) {
             return null
