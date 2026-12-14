@@ -1,6 +1,12 @@
 package com.chaoxing.todo
 
 import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -8,6 +14,7 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -43,19 +50,21 @@ data class Course(
     val cpi: String,
 )
 
-/** HTTP 会话：手工维护 cookie（HttpURLConnection 不自带 jar） */
+/** HTTP 会话：手工维护 cookie（HttpURLConnection 不自带 jar）。加锁以便并发抓取。 */
 class Session {
+    private val lock = Any()
     private val cookies = LinkedHashMap<String, String>()
 
-    fun cookie(name: String): String? = cookies[name]
+    fun cookie(name: String): String? = synchronized(lock) { cookies[name] }
 
-    fun clear() = cookies.clear()
+    fun clear() = synchronized(lock) { cookies.clear() }
 
-    private fun cookieHeader(): String? =
+    private fun cookieHeader(): String? = synchronized(lock) {
         if (cookies.isEmpty()) null
         else cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
 
-    private fun absorb(conn: HttpURLConnection) {
+    private fun absorb(conn: HttpURLConnection) = synchronized(lock) {
         val sets = conn.headerFields.entries
             .filter { it.key?.equals("Set-Cookie", ignoreCase = true) == true }
             .flatMap { it.value ?: emptyList() }
@@ -341,17 +350,36 @@ class ChaoxingApi {
         return out
     }
 
-    /** 全量抓一遍；onProgress(已完成课程数, 总课程数, 当前课程名) */
-    fun fetchAll(onProgress: (Int, Int, String) -> Unit): FetchResult {
+    /**
+     * 全量抓一遍；onProgress(已完成课程数, 总课程数, 当前课程名)
+     *
+     * 26 门课串行要 1~3 分钟，这里 4 路并发，压到 30~60 秒。
+     * 每门课内部仍然是串行（课程页 → 作业列表 → 详情），不会被学习通判成异常并发。
+     */
+    suspend fun fetchAll(onProgress: (Int, Int, String) -> Unit): FetchResult = coroutineScope {
         val cs = courses()
-        val hw = ArrayList<Todo>()
-        cs.forEachIndexed { i, c ->
-            onProgress(i, cs.size, c.name)
-            runCatching { hw.addAll(homeworkOf(c)) }
-        }
-        onProgress(cs.size, cs.size, "考试")
+        val total = cs.size
+        val counter = AtomicInteger(0)
+        val sem = Semaphore(PARALLEL)
+
+        val parts = cs.map { c ->
+            async(Dispatchers.IO) {
+                sem.withPermit {
+                    val rows = runCatching { homeworkOf(c) }.getOrDefault(emptyList())
+                    onProgress(counter.incrementAndGet(), total, c.name)
+                    rows
+                }
+            }
+        }.awaitAll()
+
+        onProgress(total, total, "考试")
         val ex = runCatching { exams() }.getOrDefault(emptyList())
-        return FetchResult(hw, ex)
+        FetchResult(parts.flatten(), ex)
+    }
+
+    companion object {
+        /** 并发课程数：太大容易被学习通限流，4 是实测比较稳的值 */
+        private const val PARALLEL = 4
     }
 }
 
