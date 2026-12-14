@@ -341,6 +341,7 @@ private fun AppContent(
     var updateInfo by remember { mutableStateOf<Updater.Info?>(null) }
     var updating by remember { mutableStateOf(false) }
     var updatePct by remember { mutableStateOf(0) }
+    var updateSpeed by remember { mutableStateOf(0L) }
 
     val calPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -570,8 +571,12 @@ private fun AppContent(
                                 scope.launch {
                                     updating = true
                                     updatePct = 0
+                                    updateSpeed = 0
                                     try {
-                                        val f = Updater.download(ctx, info.url) { p -> updatePct = p }
+                                        val f = Updater.download(ctx, info.url) { p, kb ->
+                                            updatePct = p
+                                            updateSpeed = kb
+                                        }
                                         Updater.install(ctx, f)
                                         updateInfo = null
                                     } catch (e: Exception) {
@@ -589,7 +594,7 @@ private fun AppContent(
                         Spacer(Modifier.width(9.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                if (updating) "正在下载 $updatePct%" else "有新版本",
+                                if (updating) "正在下载 $updatePct% · ${updateSpeed} KB/s" else "有新版本",
                                 color = c.tx, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                             )
                             Text(
