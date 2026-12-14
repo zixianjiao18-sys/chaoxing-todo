@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+session_cookies.json
+config.json
+data/.snapshot.json
+data/clipboard.txt
+data/*.json
+dist/
+!data/.gitkeep
