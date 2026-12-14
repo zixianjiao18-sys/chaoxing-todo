@@ -207,19 +207,6 @@ fun App() {
     var tab by remember { mutableStateOf(0) }
     var showLogout by remember { mutableStateOf(false) }
 
-    // 有缓存凭据 → 自动登录并抓一次
-    LaunchedEffect(Unit) {
-        prefs.getString(K_CACHE, null)?.let {
-            runCatching { parsePayload(it) }.getOrNull()?.let { p -> data = p }
-        }
-        val p = prefs.getString(K_PHONE, "").orEmpty()
-        val pw = prefs.getString(K_PWD, "").orEmpty()
-        if (p.isNotBlank() && pw.isNotBlank()) {
-            loggedIn = true
-            fetchAll(p, pw)
-        }
-    }
-
     fun fetchAll(p: String, pw: String) {
         if (busy) return
         busy = true
@@ -255,6 +242,19 @@ fun App() {
                 busy = false
                 progressText = ""
             }
+        }
+    }
+
+    // 有缓存凭据 → 先渲染缓存，再自动登录并抓一次
+    LaunchedEffect(Unit) {
+        prefs.getString(K_CACHE, null)?.let {
+            runCatching { parsePayload(it) }.getOrNull()?.let { p -> data = p }
+        }
+        val p0 = prefs.getString(K_PHONE, "").orEmpty()
+        val pw0 = prefs.getString(K_PWD, "").orEmpty()
+        if (p0.isNotBlank() && pw0.isNotBlank()) {
+            loggedIn = true
+            fetchAll(p0, pw0)
         }
     }
 
