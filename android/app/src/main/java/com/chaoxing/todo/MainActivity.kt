@@ -213,6 +213,10 @@ fun App() {
     var calOk by remember { mutableStateOf(CalendarSync.hasPermission(ctx)) }
     var calNote by remember { mutableStateOf<String?>(null) }
 
+    var updateInfo by remember { mutableStateOf<Updater.Info?>(null) }
+    var updating by remember { mutableStateOf(false) }
+    var updatePct by remember { mutableStateOf(0) }
+
     val calPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { res ->
@@ -244,8 +248,11 @@ fun App() {
                 progressText = "正在获取课程…"
                 val res = withContext(Dispatchers.IO) {
                     api.fetchAll { done, total, name ->
-                        progress = if (total == 0) 0f else done.toFloat() / total
-                        progressText = "抓取 $done/$total · $name"
+                        // 并发抓取时这个回调来自多个线程，切回主线程改状态
+                        scope.launch {
+                            progress = if (total == 0) 0f else done.toFloat() / total
+                            progressText = "抓取 $done/$total · $name"
+                        }
                     }
                 }
                 val payload = Payload(
@@ -285,6 +292,11 @@ fun App() {
             loggedIn = true
             fetchAll(p0, pw0)
         }
+    }
+
+    // 静默检查有没有新版（失败就算了，不打扰）
+    LaunchedEffect(Unit) {
+        updateInfo = withContext(Dispatchers.IO) { Updater.check() }
     }
 
     if (!loggedIn) {
@@ -415,6 +427,53 @@ fun App() {
                 color = DIM, fontSize = 11.sp,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
             )
+        }
+
+        // 新版提示
+        updateInfo?.let { info ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF17251C))
+                    .border(1.dp, LINE, RoundedCornerShape(10.dp))
+                    .clickable(enabled = !updating) {
+                        scope.launch {
+                            updating = true
+                            updatePct = 0
+                            try {
+                                val f = Updater.download(ctx, info.url) { p -> updatePct = p }
+                                Updater.install(ctx, f)
+                                updateInfo = null
+                            } catch (e: Exception) {
+                                calNote = "更新失败：${e.message ?: "未知错误"}"
+                                updateInfo = null
+                            } finally {
+                                updating = false
+                            }
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("⬆️", fontSize = 15.sp)
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (updating) "正在下载 $updatePct%" else "有新版本",
+                        color = TX, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        if (updating) "下载完会自动打开安装器"
+                        else String.format(Locale.US, "%.1f MB · 点击下载并安装", info.sizeMb),
+                        color = DIM, fontSize = 11.sp,
+                    )
+                }
+                if (!updating) {
+                    Text("更新", color = GREEN, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         }
 
         Refreshable(busy, { fetchAll(phone, pwd) }, Modifier.weight(1f).fillMaxWidth()) {
