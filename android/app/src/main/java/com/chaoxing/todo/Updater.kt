@@ -41,7 +41,19 @@ object Updater {
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val j = JSONObject(body)
             val updated = j.optString("updated_at")
-            val asset = j.optJSONArray("assets")?.optJSONObject(0) ?: return null
+            val assets = j.optJSONArray("assets") ?: return null
+
+            // 优先 app-release.apk（R8 压到 1MB）；没有就退回第一个
+            var asset: JSONObject? = null
+            for (i in 0 until assets.length()) {
+                val a = assets.optJSONObject(i) ?: continue
+                if (a.optString("name").startsWith("app-release")) {
+                    asset = a
+                    break
+                }
+            }
+            if (asset == null) asset = assets.optJSONObject(0) ?: return null
+
             val url = asset.optString("browser_download_url")
             if (url.isBlank()) return null
             val size = asset.optLong("size")
