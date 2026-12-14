@@ -299,6 +299,10 @@ def main() -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html, encoding="utf-8")
 
+    # 原生 App 读这个（比解析 HTML 干净）
+    (out.parent / "data.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+
     # 顺手落一份图标，单独部署时也能用
     try:
         (out.parent / "icon.png").write_bytes(make_icon(512))
