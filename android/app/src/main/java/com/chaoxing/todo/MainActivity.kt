@@ -42,6 +42,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
@@ -286,6 +287,9 @@ fun App() {
     val hw = data?.hw ?: emptyList()
     val exam = data?.exam ?: emptyList()
     val list = if (tab == 0) hw else exam
+    // tab 和标题只算「没批完的」，已完成的作业不占数字
+    val hwOpen = hw.count { !it.isFinished }
+    val examOpen = exam.count { !it.isFinished }
 
     Column(Modifier.fillMaxSize().background(BG)) {
 
@@ -306,7 +310,7 @@ fun App() {
                 Spacer(Modifier.height(5.dp))
                 Text(
                     if (data == null) "还没有数据"
-                    else "更新于 ${data!!.updated} · 共 ${hw.size + exam.size} 项",
+                    else "更新于 ${data!!.updated} · 共 ${hwOpen + examOpen} 项",
                     color = DIM, fontSize = 12.sp,
                 )
             }
@@ -345,8 +349,8 @@ fun App() {
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            TabButton("作业", hw.size, tab == 0, BLUE, Modifier.weight(1f)) { tab = 0 }
-            TabButton("考试", exam.size, tab == 1, PURPLE, Modifier.weight(1f)) { tab = 1 }
+            TabButton("作业", hwOpen, tab == 0, BLUE, Modifier.weight(1f)) { tab = 0 }
+            TabButton("考试", examOpen, tab == 1, PURPLE, Modifier.weight(1f)) { tab = 1 }
         }
 
         Refreshable(busy, { fetchAll(phone, pwd) }, Modifier.weight(1f).fillMaxWidth()) {
@@ -582,7 +586,7 @@ private fun TodoList(list: List<Todo>, tab: Int) {
                 Text("🎉", fontSize = 44.sp)
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    if (tab == 0) "没有没交的作业" else "没有要考的试",
+                    if (tab == 0) "没有作业" else "没有考试",
                     color = DIM, fontSize = 15.sp,
                 )
             }
@@ -591,32 +595,115 @@ private fun TodoList(list: List<Todo>, tab: Int) {
     }
 
     // 有截止时间的按时间升序，没抓到的排最后
-    val rows = list
+    val entries = list
         .sortedWith(compareBy({ if (it.sortMs == 0L) 1 else 0 }, { it.sortMs }))
         .map {
             val t = it.targetMs
             Entry(it, t - now, t > 0L && t < now)
         }
 
+    // 用户要求：批完的（已完成）不显示；没交的进主列表；逾期和待批阅各折叠一栏
+    val pending = entries.filter { it.t.isTodo && !it.over }
+    val overdue = entries.filter { it.t.isTodo && it.over }
+    val reviewing = entries.filter { it.t.isSubmitted }
+
+    var showOverdue by remember { mutableStateOf(false) }
+    var showReviewing by remember { mutableStateOf(false) }
+
     val groups = listOf(
-        "已过期" to rows.filter { it.over },
-        "今天之内" to rows.filter { !it.over && it.t.targetMs > 0L && it.left < 86_400_000L },
-        "3 天内" to rows.filter { !it.over && it.left >= 86_400_000L && it.left < 259_200_000L },
-        "一周内" to rows.filter { !it.over && it.left >= 259_200_000L && it.left < 604_800_000L },
-        "更远" to rows.filter { !it.over && it.left >= 604_800_000L },
-        "截止时间未知" to rows.filter { it.t.targetMs == 0L },
+        "今天之内" to pending.filter { it.t.targetMs > 0L && it.left < 86_400_000L },
+        "3 天内" to pending.filter { it.left >= 86_400_000L && it.left < 259_200_000L },
+        "一周内" to pending.filter { it.left >= 259_200_000L && it.left < 604_800_000L },
+        "更远" to pending.filter { it.left >= 604_800_000L },
+        "截止时间未知" to pending.filter { it.t.targetMs == 0L },
     ).filter { it.second.isNotEmpty() }
 
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
     ) {
-        groups.forEach { (name, sub) ->
-            item(key = "h_$name") { GroupHeader(name, sub.size) }
-            itemsIndexed(sub, key = { i, e -> "${e.t.course}|${e.t.title}|${e.t.due}|$i" }) { _, e ->
-                TodoCard(e.t, e.left, e.over)
+        // ── 还要做的 ──
+        if (pending.isEmpty()) {
+            item(key = "empty") {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("🎉", fontSize = 40.sp)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        if (tab == 0) "没有未完成的作业" else "没有要考的试",
+                        color = DIM, fontSize = 15.sp,
+                    )
+                }
+            }
+        } else {
+            groups.forEach { (name, sub) ->
+                item(key = "h_$name") { GroupHeader(name, sub.size) }
+                itemsIndexed(sub, key = { i, e -> "p|${e.t.course}|${e.t.title}|${e.t.due}|$i" }) { _, e ->
+                    TodoCard(e.t, e.left, e.over, false)
+                }
             }
         }
+
+        // ── 折叠：已逾期 ──
+        if (overdue.isNotEmpty()) {
+            item(key = "fold_overdue") {
+                FoldHeader("已逾期", overdue.size, RED, showOverdue) { showOverdue = !showOverdue }
+            }
+            if (showOverdue) {
+                itemsIndexed(overdue, key = { i, e -> "o|${e.t.course}|${e.t.title}|$i" }) { _, e ->
+                    TodoCard(e.t, e.left, true, false)
+                }
+            }
+        }
+
+        // ── 折叠：待批阅（交了但老师还没批） ──
+        if (reviewing.isNotEmpty()) {
+            item(key = "fold_reviewing") {
+                FoldHeader("待批阅", reviewing.size, GREEN, showReviewing) { showReviewing = !showReviewing }
+            }
+            if (showReviewing) {
+                itemsIndexed(reviewing, key = { i, e -> "r|${e.t.course}|${e.t.title}|$i" }) { _, e ->
+                    TodoCard(e.t, e.left, false, true)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FoldHeader(
+    title: String,
+    count: Int,
+    accent: Color,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 18.dp, bottom = 10.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(CARD)
+            .border(1.dp, LINE, RoundedCornerShape(12.dp))
+            .clickable { onToggle() }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .height(16.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(accent)
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(title, color = TX, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.width(8.dp))
+        Text("$count", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.weight(1f))
+        Text(if (expanded) "收起 ▲" else "展开 ▼", color = DIM, fontSize = 12.sp)
     }
 }
 
@@ -633,9 +720,10 @@ private fun GroupHeader(name: String, count: Int) {
 }
 
 @Composable
-private fun TodoCard(t: Todo, left: Long, over: Boolean) {
+private fun TodoCard(t: Todo, left: Long, over: Boolean, dimmed: Boolean = false) {
     val ctx = LocalContext.current
     val accent = when {
+        t.isSubmitted -> GREEN
         over -> RED
         t.targetMs == 0L -> DIM
         left < 86_400_000L -> ORANGE
@@ -648,6 +736,7 @@ private fun TodoCard(t: Todo, left: Long, over: Boolean) {
             .fillMaxWidth()
             .padding(bottom = 10.dp)
             .clip(RoundedCornerShape(16.dp))
+            .alpha(if (dimmed) 0.5f else 1f)
             .background(CARD)
             .border(1.dp, LINE, RoundedCornerShape(16.dp))
             .drawBehind { drawRect(color = accent, size = Size(4.dp.toPx(), size.height)) }
@@ -666,7 +755,11 @@ private fun TodoCard(t: Todo, left: Long, over: Boolean) {
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    if (t.targetMs == 0L) "无截止" else human(left),
+                    when {
+                        t.isSubmitted -> "待批阅"
+                        t.targetMs == 0L -> "无截止"
+                        else -> human(left)
+                    },
                     color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                 )
             }
