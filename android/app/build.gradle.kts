@@ -17,8 +17,24 @@ android {
         buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis()}L")
     }
 
+    // 固定签名：GitHub Actions 每次都是全新环境，默认的 debug.keystore
+    // 每次重新生成 → 指纹不同 → 覆盖安装报「签名冲突」。
+    // 这里用仓库里一份固定的 keystore，保证每版指纹一致。
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("../keystore/release.jks")
+            storePassword = "chaoxing2026"
+            keyAlias = "chaoxing"
+            keyPassword = "chaoxing2026"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("fixed")
+        }
         release {
+            signingConfig = signingConfigs.getByName("fixed")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
