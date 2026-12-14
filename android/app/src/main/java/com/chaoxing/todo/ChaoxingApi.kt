@@ -41,7 +41,6 @@ private const val URL_COURSELIST = "https://mooc2-ans.chaoxing.com/mooc2-ans/vis
 private const val URL_STUMIDDLE = "https://mooc1.chaoxing.com/visit/stucoursemiddle"
 private const val URL_WORKLIST = "https://mooc1.chaoxing.com/mooc2/work/list"
 private const val URL_EXAMLIST = "https://mooc1-api.chaoxing.com/exam-ans/exam/test/examcode/examlist"
-private const val URL_SCHEDULE = "https://kb.chaoxing.com/pc/curriculum/getMyLessons"
 
 data class Course(
     val name: String,
@@ -242,35 +241,19 @@ class ChaoxingApi {
     }
 
     /**
-     * 当前学期有哪些课（课程名集合）。
+     * 课程列表，只保留「最新的一批」。
      *
-     * courselistdata 会把你**所有学期**的课都吐回来，往年一堆课挨个抓纯属浪费。
-     * 这里问一次课表接口，拿到本学期实际在上的课，只抓这些。
-     * 拿不到就返回 null —— 调用方退化成「全抓」，宁可慢也不要漏。
+     * courselistdata 会返回你**所有学期**的课（实测 55 门，一学期通常十几门）。
+     * 挨个抓作业纯属浪费——真正要盯的只有本学期那十几门。
+     *
+     * 学习通的 courseid 是全局自增的，越大越新；实测本学期和新学期之间有
+     * 明显断档（2658xxxxx → 2607xxxxx），所以按 id 降序取前 limit 门。
+     * limit <= 0 表示全抓。
+     *
+     * （课表接口 kb.chaoxing.com/pc/curriculum/getMyLessons 在本校返回 0 节课，
+     * 页面 HTML 里也没有学期分组，所以只能靠 id 排序这个信号。）
      */
-    private fun currentTermNames(): Set<String>? = runCatching {
-        val body = session.request(
-            URL_SCHEDULE,
-            form = emptyMap(),
-            referer = "https://i.chaoxing.com",
-        )
-        val root = JSONObject(body)
-        val data = root.optJSONObject("data") ?: return@runCatching null
-        val lessons = data.optJSONArray("lessons") ?: return@runCatching null
-
-        val names = HashSet<String>()
-        for (i in 0 until lessons.length()) {
-            val l = lessons.optJSONObject(i) ?: continue
-            val n = l.optString("courseName")
-                .ifBlank { l.optString("course_name") }
-                .ifBlank { l.optString("name") }
-                .trim()
-            if (n.isNotEmpty()) names.add(n)
-        }
-        if (names.isEmpty()) null else names
-    }.getOrNull()
-
-    fun courses(): List<Course> {
+    fun courses(limit: Int = DEFAULT_COURSE_LIMIT): List<Course> {
         val fid = session.cookie("fid") ?: ""
         if (fid.isBlank()) throw RuntimeException("登录态丢失，请重新登录")
         val html = session.request("$URL_COURSELIST?courseType=1&courseFid=$fid")
@@ -287,17 +270,8 @@ class ChaoxingApi {
             all.add(Course(nm ?: "?", teacher, cid, clazz, cpi))
         }
 
-        // 只留本学期（名字双向包含，容忍「高等数学A」vs「高等数学A（Ⅰ）」这种差异）
-        val term = currentTermNames()
-        if (term == null) return all
-
-        val keep = all.filter { c ->
-            term.any { t ->
-                t == c.name || t.contains(c.name) || c.name.contains(t)
-            }
-        }
-        // 一门都没匹配上说明课表结构变了，别把列表搞空
-        return keep.ifEmpty { all }
+        val sorted = all.sortedByDescending { it.courseid.toLongOrNull() ?: 0L }
+        return if (limit <= 0 || sorted.size <= limit) sorted else sorted.take(limit)
     }
 
     /** 单门课的未交作业（带截止时间） */
@@ -398,8 +372,11 @@ class ChaoxingApi {
      * 26 门课串行要 1~3 分钟，这里 4 路并发，压到 30~60 秒。
      * 每门课内部仍然是串行（课程页 → 作业列表 → 详情），不会被学习通判成异常并发。
      */
-    suspend fun fetchAll(onProgress: (Int, Int, String) -> Unit): FetchResult = coroutineScope {
-        val cs = courses()
+    suspend fun fetchAll(
+        onProgress: (Int, Int, String) -> Unit,
+        courseLimit: Int = DEFAULT_COURSE_LIMIT,
+    ): FetchResult = coroutineScope {
+        val cs = courses(courseLimit)
         val total = cs.size
         val counter = AtomicInteger(0)
         val sem = Semaphore(PARALLEL)
@@ -422,6 +399,9 @@ class ChaoxingApi {
     companion object {
         /** 并发课程数：太大容易被学习通限流，4 是实测比较稳的值 */
         private const val PARALLEL = 4
+
+        /** 默认只抓最新的这么多门课（一学期通常十几门，20 留足余量） */
+        const val DEFAULT_COURSE_LIMIT = 20
     }
 }
 
