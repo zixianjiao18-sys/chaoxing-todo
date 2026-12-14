@@ -373,8 +373,8 @@ class ChaoxingApi {
      * 每门课内部仍然是串行（课程页 → 作业列表 → 详情），不会被学习通判成异常并发。
      */
     suspend fun fetchAll(
-        onProgress: (Int, Int, String) -> Unit,
         courseLimit: Int = DEFAULT_COURSE_LIMIT,
+        onProgress: (Int, Int, String) -> Unit,
     ): FetchResult = coroutineScope {
         val cs = courses(courseLimit)
         val total = cs.size
