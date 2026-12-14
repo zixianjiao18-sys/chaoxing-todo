@@ -51,18 +51,18 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: 编译 debug APK
+      - name: 编译 release APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: 列出产物
-        run: ls -lh android/app/build/outputs/apk/debug/ || true
+        run: ls -lh android/app/build/outputs/apk/release/ || true
 
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
           name: chaoxing-todo-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: android/app/build/outputs/apk/release/*.apk
           retention-days: 30
 
       - name: 发布到 release（固定直链）
@@ -71,8 +71,8 @@ jobs:
           tag_name: apk-latest
           name: 学习通待办 APK
           body: |
-            Android 原生 App：顶部切换「作业 / 考试」，按截止时间从近到远排序。
-            数据每天 06:30 / 11:30 / 18:30 自动从学习通同步。
+            Android 原生 App：底部三个 tab（作业 / 考试 / 我的），按截止时间排序，
+            可写入系统日历并提前 24h / 2h 提醒。
             安装：手机浏览器打开 APK 直链 → 允许「未知来源」→ 安装。
-          files: android/app/build/outputs/apk/debug/app-debug.apk
+          files: android/app/build/outputs/apk/release/app-release.apk
           make_latest: true
