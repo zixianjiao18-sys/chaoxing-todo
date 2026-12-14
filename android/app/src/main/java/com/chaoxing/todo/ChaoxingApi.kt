@@ -41,6 +41,7 @@ private const val URL_COURSELIST = "https://mooc2-ans.chaoxing.com/mooc2-ans/vis
 private const val URL_STUMIDDLE = "https://mooc1.chaoxing.com/visit/stucoursemiddle"
 private const val URL_WORKLIST = "https://mooc1.chaoxing.com/mooc2/work/list"
 private const val URL_EXAMLIST = "https://mooc1-api.chaoxing.com/exam-ans/exam/test/examcode/examlist"
+private const val URL_SCHEDULE = "https://kb.chaoxing.com/pc/curriculum/getMyLessons"
 
 data class Course(
     val name: String,
@@ -179,6 +180,7 @@ fun fixYear(mdhm: String): String {
 data class FetchResult(
     val homework: List<Todo>,
     val exams: List<Todo>,
+    val courseCount: Int = 0,
 )
 
 /** 一条待办（作业或考试） */
@@ -239,11 +241,40 @@ class ChaoxingApi {
         return session.cookie("fid") ?: ""
     }
 
+    /**
+     * 当前学期有哪些课（课程名集合）。
+     *
+     * courselistdata 会把你**所有学期**的课都吐回来，往年一堆课挨个抓纯属浪费。
+     * 这里问一次课表接口，拿到本学期实际在上的课，只抓这些。
+     * 拿不到就返回 null —— 调用方退化成「全抓」，宁可慢也不要漏。
+     */
+    private fun currentTermNames(): Set<String>? = runCatching {
+        val body = session.request(
+            URL_SCHEDULE,
+            form = emptyMap(),
+            referer = "https://i.chaoxing.com",
+        )
+        val root = JSONObject(body)
+        val data = root.optJSONObject("data") ?: return@runCatching null
+        val lessons = data.optJSONArray("lessons") ?: return@runCatching null
+
+        val names = HashSet<String>()
+        for (i in 0 until lessons.length()) {
+            val l = lessons.optJSONObject(i) ?: continue
+            val n = l.optString("courseName")
+                .ifBlank { l.optString("course_name") }
+                .ifBlank { l.optString("name") }
+                .trim()
+            if (n.isNotEmpty()) names.add(n)
+        }
+        if (names.isEmpty()) null else names
+    }.getOrNull()
+
     fun courses(): List<Course> {
         val fid = session.cookie("fid") ?: ""
         if (fid.isBlank()) throw RuntimeException("登录态丢失，请重新登录")
         val html = session.request("$URL_COURSELIST?courseType=1&courseFid=$fid")
-        val out = ArrayList<Course>()
+        val all = ArrayList<Course>()
         val seen = HashSet<String>()
         for (m in Regex("""stucoursemiddle\?courseid=(\d+)&clazzid=(\d+)&cpi=(\d+)""").findAll(html)) {
             val (cid, clazz, cpi) = m.destructured
@@ -253,9 +284,20 @@ class ChaoxingApi {
             val nm = Regex("""course-name[^>]*title="([^"]+)"""").find(seg)?.groupValues?.get(1)
             val teacher = Regex("""<p class="line2 color3"[^>]*title="([^"]+)"""")
                 .find(seg)?.groupValues?.get(1)?.trim() ?: ""
-            out.add(Course(nm ?: "?", teacher, cid, clazz, cpi))
+            all.add(Course(nm ?: "?", teacher, cid, clazz, cpi))
         }
-        return out
+
+        // 只留本学期（名字双向包含，容忍「高等数学A」vs「高等数学A（Ⅰ）」这种差异）
+        val term = currentTermNames()
+        if (term == null) return all
+
+        val keep = all.filter { c ->
+            term.any { t ->
+                t == c.name || t.contains(c.name) || c.name.contains(t)
+            }
+        }
+        // 一门都没匹配上说明课表结构变了，别把列表搞空
+        return keep.ifEmpty { all }
     }
 
     /** 单门课的未交作业（带截止时间） */
@@ -374,7 +416,7 @@ class ChaoxingApi {
 
         onProgress(total, total, "考试")
         val ex = runCatching { exams() }.getOrDefault(emptyList())
-        FetchResult(parts.flatten(), ex)
+        FetchResult(parts.flatten(), ex, total)
     }
 
     companion object {
