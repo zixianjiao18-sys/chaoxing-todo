@@ -74,6 +74,10 @@ private const val PREFS = "todo"
 private const val K_PHONE = "phone"
 private const val K_PWD = "pwd"
 private const val K_CACHE = "cache"
+private const val K_LAST_FETCH = "last_fetch"
+
+/** 缓存新鲜多久就不再自动重抓（用户下拉仍会强制刷新） */
+private const val FRESH_MS = 30 * 60 * 1000L
 
 // ───────────────────────── 配色 ─────────────────────────
 private val BG = Color(0xFF0B0D12)
@@ -261,7 +265,10 @@ fun App() {
                     exam = res.exams,
                 )
                 data = payload
-                prefs.edit().putString(K_CACHE, payload.toJson()).apply()
+                prefs.edit()
+                    .putString(K_CACHE, payload.toJson())
+                    .putLong(K_LAST_FETCH, System.currentTimeMillis())
+                    .apply()
                 loggedIn = true
                 note = "本学期 ${res.courseCount} 门课 · " +
                         "${res.homework.size} 项作业、${res.exams.size} 场考试"
@@ -291,7 +298,14 @@ fun App() {
         val pw0 = prefs.getString(K_PWD, "").orEmpty()
         if (p0.isNotBlank() && pw0.isNotBlank()) {
             loggedIn = true
-            fetchAll(p0, pw0)
+            val last = prefs.getLong(K_LAST_FETCH, 0L)
+            val fresh = System.currentTimeMillis() - last < FRESH_MS
+            if (fresh && data != null) {
+                // 半小时内刚抓过，直接看缓存，别每次都白等一轮
+                note = "缓存于 ${data?.updated} · 下拉可立即刷新"
+            } else {
+                fetchAll(p0, pw0)
+            }
         }
     }
 
