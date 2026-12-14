@@ -1,5 +1,6 @@
 package com.chaoxing.todo
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -12,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,17 +33,23 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -49,8 +57,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -75,26 +86,67 @@ private const val K_PHONE = "phone"
 private const val K_PWD = "pwd"
 private const val K_CACHE = "cache"
 private const val K_LAST_FETCH = "last_fetch"
+private const val K_THEME = "theme"          // auto / light / dark
 
 /** 缓存新鲜多久就不再自动重抓（用户下拉仍会强制刷新） */
 private const val FRESH_MS = 30 * 60 * 1000L
 
-// ───────────────────────── 配色 ─────────────────────────
-private val BG = Color(0xFF0B0D12)
-private val CARD = Color(0xFF161A22)
-private val CARD_ON = Color(0xFF1D222C)
-private val LINE = Color(0xFF242A36)
-private val LINE_ON = Color(0xFF3A4254)
-private val TX = Color(0xFFE8EAED)
-private val DIM = Color(0xFF8B93A3)
-private val BLUE = Color(0xFF5B9DFF)
-private val PURPLE = Color(0xFFA78BFA)
-private val RED = Color(0xFFFF4D4F)
-private val ORANGE = Color(0xFFFF9F0A)
-private val YELLOW = Color(0xFFFFD60A)
-private val CHIP = Color(0xFF232936)
-private val CHIP_ON = Color(0xFF2A3040)
-private val GREEN = Color(0xFF4ADE80)
+// ───────────────────────── 主题 ─────────────────────────
+private data class AppColors(
+    val bg: Color,
+    val card: Color,
+    val cardOn: Color,
+    val line: Color,
+    val lineOn: Color,
+    val tx: Color,
+    val dim: Color,
+    val blue: Color,
+    val purple: Color,
+    val red: Color,
+    val orange: Color,
+    val yellow: Color,
+    val green: Color,
+    val chip: Color,
+    val chipOn: Color,
+)
+
+private val DarkColors = AppColors(
+    bg = Color(0xFF0B0D12),
+    card = Color(0xFF161A22),
+    cardOn = Color(0xFF1D222C),
+    line = Color(0xFF242A36),
+    lineOn = Color(0xFF3A4254),
+    tx = Color(0xFFE8EAED),
+    dim = Color(0xFF8B93A3),
+    blue = Color(0xFF5B9DFF),
+    purple = Color(0xFFA78BFA),
+    red = Color(0xFFFF4D4F),
+    orange = Color(0xFFFF9F0A),
+    yellow = Color(0xFFFFD60A),
+    green = Color(0xFF4ADE80),
+    chip = Color(0xFF232936),
+    chipOn = Color(0xFF2A3040),
+)
+
+private val LightColors = AppColors(
+    bg = Color(0xFFF4F5F9),
+    card = Color(0xFFFFFFFF),
+    cardOn = Color(0xFFECEEF4),
+    line = Color(0xFFE2E5EE),
+    lineOn = Color(0xFFCBD0DD),
+    tx = Color(0xFF14171D),
+    dim = Color(0xFF6B7385),
+    blue = Color(0xFF2F6BFF),
+    purple = Color(0xFF7C5CDB),
+    red = Color(0xFFE03B3F),
+    orange = Color(0xFFE07A00),
+    yellow = Color(0xFFB8860B),
+    green = Color(0xFF1F9D63),
+    chip = Color(0xFFEDEFF5),
+    chipOn = Color(0xFFE2E5EE),
+)
+
+private val LocalColors = staticCompositionLocalOf { DarkColors }
 
 // ───────────────────────── 模型 ─────────────────────────
 data class Payload(val updated: String, val hw: List<Todo>, val exam: List<Todo>)
@@ -118,6 +170,9 @@ private fun human(ms: Long): String {
     }
     return (if (past) "逾期 " else "剩 ") + t
 }
+
+private fun maskPhone(p: String): String =
+    if (p.length >= 7) p.replaceRange(3, 7, "****") else p
 
 private fun Payload.toJson(): String {
     fun arr(l: List<Todo>): JSONArray {
@@ -173,7 +228,6 @@ private fun openChaoxing(ctx: Context, url: String) {
     val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    // 装了学习通就优先交给它，点进去直接是那份作业
     val pkg = "com.chaoxing.mobile"
     val installed = runCatching { ctx.packageManager.getPackageInfo(pkg, 0) }.isSuccess
     if (installed) {
@@ -201,6 +255,73 @@ fun App() {
     val scope = rememberCoroutineScope()
     val prefs = remember { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
 
+    // 主题：auto / light / dark
+    var themeMode by remember { mutableStateOf(prefs.getString(K_THEME, "auto") ?: "auto") }
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (themeMode) {
+        "light" -> false
+        "dark" -> true
+        else -> systemDark
+    }
+    val colors = if (dark) DarkColors else LightColors
+
+    // 状态栏 / 导航栏跟着主题走
+    val view = LocalView.current
+    val activity = ctx as? Activity
+    SideEffect {
+        if (activity != null) {
+            WindowCompat.getInsetsController(activity.window, view)
+                .isAppearanceLightStatusBars = !dark
+            activity.window.statusBarColor = colors.bg.toArgb()
+            activity.window.navigationBarColor = colors.card.toArgb()
+        }
+    }
+
+    val scheme = if (dark) darkColorScheme(
+        primary = colors.blue,
+        background = colors.bg,
+        surface = colors.card,
+        onSurface = colors.tx,
+        onBackground = colors.tx,
+        surfaceVariant = colors.cardOn,
+        onSurfaceVariant = colors.dim,
+    ) else lightColorScheme(
+        primary = colors.blue,
+        background = colors.bg,
+        surface = colors.card,
+        onSurface = colors.tx,
+        onBackground = colors.tx,
+        surfaceVariant = colors.cardOn,
+        onSurfaceVariant = colors.dim,
+    )
+
+    MaterialTheme(colorScheme = scheme) {
+        CompositionLocalProvider(LocalColors provides colors) {
+            AppContent(
+                palette = colors,
+                dark = dark,
+                themeMode = themeMode,
+                onThemeMode = { m ->
+                    themeMode = m
+                    prefs.edit().putString(K_THEME, m).apply()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppContent(
+    palette: AppColors,
+    dark: Boolean,
+    themeMode: String,
+    onThemeMode: (String) -> Unit,
+) {
+    val c = palette
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+
     var phone by remember { mutableStateOf(prefs.getString(K_PHONE, "") ?: "") }
     var pwd by remember { mutableStateOf(prefs.getString(K_PWD, "") ?: "") }
 
@@ -211,7 +332,7 @@ fun App() {
     var progressText by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
-    var tab by remember { mutableStateOf(0) }
+    var tab by remember { mutableStateOf(0) }          // 0 作业 / 1 考试 / 2 我的
     var showLogout by remember { mutableStateOf(false) }
 
     var calOk by remember { mutableStateOf(CalendarSync.hasPermission(ctx)) }
@@ -252,7 +373,6 @@ fun App() {
                 progressText = "正在获取课程…"
                 val res = withContext(Dispatchers.IO) {
                     api.fetchAll { done, total, name ->
-                        // 并发抓取时这个回调来自多个线程，切回主线程改状态
                         scope.launch {
                             progress = if (total == 0) 0f else done.toFloat() / total
                             progressText = "抓取 $done/$total · $name"
@@ -273,7 +393,6 @@ fun App() {
                 note = "本学期 ${res.courseCount} 门课 · " +
                         "${res.homework.size} 项作业、${res.exams.size} 场考试"
 
-                // 顺手写进系统日历（提前 24h / 2h 提醒）
                 if (CalendarSync.hasPermission(ctx)) {
                     calNote = withContext(Dispatchers.IO) {
                         CalendarSync.sync(ctx, res.homework + res.exams)
@@ -289,7 +408,6 @@ fun App() {
         }
     }
 
-    // 有缓存凭据 → 先渲染缓存，再自动登录并抓一次
     LaunchedEffect(Unit) {
         prefs.getString(K_CACHE, null)?.let {
             runCatching { parsePayload(it) }.getOrNull()?.let { p -> data = p }
@@ -301,7 +419,6 @@ fun App() {
             val last = prefs.getLong(K_LAST_FETCH, 0L)
             val fresh = System.currentTimeMillis() - last < FRESH_MS
             if (fresh && data != null) {
-                // 半小时内刚抓过，直接看缓存，别每次都白等一轮
                 note = "缓存于 ${data?.updated} · 下拉可立即刷新"
             } else {
                 fetchAll(p0, pw0)
@@ -309,7 +426,6 @@ fun App() {
         }
     }
 
-    // 静默检查有没有新版（失败就算了，不打扰）
     LaunchedEffect(Unit) {
         updateInfo = withContext(Dispatchers.IO) { Updater.check() }
     }
@@ -341,17 +457,17 @@ fun App() {
 
     val hw = data?.hw ?: emptyList()
     val exam = data?.exam ?: emptyList()
-    val list = if (tab == 0) hw else exam
-    // tab 和标题只算「没批完的」，已完成的作业不占数字
+    val list = if (tab == 1) exam else hw
     val hwOpen = hw.count { !it.isFinished }
     val examOpen = exam.count { !it.isFinished }
 
-    Column(Modifier.fillMaxSize().background(BG)) {
+    Column(Modifier.fillMaxSize().background(c.bg)) {
 
+        // 标题（长按进退出）
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, top = 20.dp, bottom = 10.dp),
+                .padding(start = 20.dp, end = 12.dp, top = 20.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(
@@ -361,24 +477,33 @@ fun App() {
                         detectTapGestures(onLongPress = { showLogout = true })
                     },
             ) {
-                Text("学习通待办", color = TX, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    when (tab) {
+                        0 -> "学习通 · 作业"
+                        1 -> "学习通 · 考试"
+                        else -> "我的"
+                    },
+                    color = c.tx, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                )
                 Spacer(Modifier.height(5.dp))
                 Text(
                     if (data == null) "还没有数据"
                     else "更新于 ${data!!.updated} · 共 ${hwOpen + examOpen} 项",
-                    color = DIM, fontSize = 12.sp,
+                    color = c.dim, fontSize = 12.sp,
                 )
             }
-            Text(
-                if (busy) "抓取中…" else "刷新",
-                color = if (busy) DIM else BLUE,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(enabled = !busy) { fetchAll(phone, pwd) }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            )
+            if (tab != 2) {
+                Text(
+                    if (busy) "抓取中…" else "刷新",
+                    color = if (busy) c.dim else c.blue,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = !busy) { fetchAll(phone, pwd) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
         }
 
         if (busy) {
@@ -386,146 +511,163 @@ fun App() {
                 LinearProgressIndicator(
                     progress = { progress },
                     modifier = Modifier.fillMaxWidth(),
-                    color = BLUE,
+                    color = c.blue,
                 )
                 Spacer(Modifier.height(6.dp))
-                Text(progressText, color = DIM, fontSize = 11.sp)
+                Text(progressText, color = c.dim, fontSize = 11.sp)
             }
-        } else if (note != null || error != null) {
+        }
+
+        // 内容区
+        when (tab) {
+            0, 1 -> {
+                // 日历提醒入口
+                if (!calOk) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.card)
+                            .border(1.dp, c.line, RoundedCornerShape(10.dp))
+                            .clickable {
+                                calPermLauncher.launch(
+                                    arrayOf(
+                                        android.Manifest.permission.READ_CALENDAR,
+                                        android.Manifest.permission.WRITE_CALENDAR,
+                                    )
+                                )
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("📅", fontSize = 15.sp)
+                        Spacer(Modifier.width(9.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("开启日历提醒", color = c.tx, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text("把截止时间写进手机日历，提前 24 小时 / 2 小时提醒", color = c.dim, fontSize = 11.sp)
+                        }
+                        Text("开启", color = c.blue, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else if (!calNote.isNullOrBlank()) {
+                    Text(
+                        "📅 $calNote",
+                        color = c.dim, fontSize = 11.sp,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                    )
+                }
+
+                // 新版提示
+                updateInfo?.let { info ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.card)
+                            .border(1.dp, c.line, RoundedCornerShape(10.dp))
+                            .clickable(enabled = !updating) {
+                                scope.launch {
+                                    updating = true
+                                    updatePct = 0
+                                    try {
+                                        val f = Updater.download(ctx, info.url) { p -> updatePct = p }
+                                        Updater.install(ctx, f)
+                                        updateInfo = null
+                                    } catch (e: Exception) {
+                                        calNote = "更新失败：${e.message ?: "未知错误"}"
+                                        updateInfo = null
+                                    } finally {
+                                        updating = false
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("⬆️", fontSize = 15.sp)
+                        Spacer(Modifier.width(9.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (updating) "正在下载 $updatePct%" else "有新版本",
+                                color = c.tx, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                if (updating) "下载完会自动打开安装器"
+                                else String.format(Locale.US, "%.1f MB · 点击下载并安装", info.sizeMb),
+                                color = c.dim, fontSize = 11.sp,
+                            )
+                        }
+                        if (!updating) {
+                            Text("更新", color = c.green, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                if (tab == 0 || tab == 1) {
+                    val hwRead = list
+                    Refreshable(busy, { fetchAll(phone, pwd) }, Modifier.weight(1f).fillMaxWidth()) {
+                        when {
+                            data == null && busy -> CenterBox {
+                                CircularProgressIndicator(color = c.blue)
+                            }
+
+                            data == null -> CenterBox {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(error ?: "还没有数据", color = c.red, fontSize = 14.sp)
+                                    Spacer(Modifier.height(14.dp))
+                                    Text(
+                                        "重试", color = c.blue, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(c.cardOn)
+                                            .clickable { fetchAll(phone, pwd) }
+                                            .padding(horizontal = 24.dp, vertical = 10.dp),
+                                    )
+                                }
+                            }
+
+                            else -> TodoList(hwRead, tab)
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                MineScreen(
+                    phone = phone,
+                    themeMode = themeMode,
+                    onTheme = onThemeMode,
+                    onLogout = { showLogout = true },
+                    updated = data?.updated ?: "—",
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
+        }
+
+        // 状态提示（作业/考试页）
+        if (tab != 2 && !busy && (note != null || error != null)) {
             Text(
                 error ?: note!!,
-                color = if (error != null) RED else ORANGE,
+                color = if (error != null) c.red else c.dim,
                 fontSize = 12.sp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-            )
-        }
-
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            TabButton("作业", hwOpen, tab == 0, BLUE, Modifier.weight(1f)) { tab = 0 }
-            TabButton("考试", examOpen, tab == 1, PURPLE, Modifier.weight(1f)) { tab = 1 }
-        }
-
-        // 日历提醒：没授权就给个明显的入口，授权了就报一句同步结果
-        if (!calOk) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF1B2430))
-                    .border(1.dp, LINE, RoundedCornerShape(10.dp))
-                    .clickable {
-                        calPermLauncher.launch(
-                            arrayOf(
-                                android.Manifest.permission.READ_CALENDAR,
-                                android.Manifest.permission.WRITE_CALENDAR,
-                            )
-                        )
-                    }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("📅", fontSize = 15.sp)
-                Spacer(Modifier.width(9.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("开启日历提醒", color = TX, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Text("把截止时间写进手机日历，提前 24 小时 / 2 小时提醒", color = DIM, fontSize = 11.sp)
-                }
-                Text("开启", color = BLUE, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            }
-        } else if (calNote != null) {
-            Text(
-                "📅 $calNote",
-                color = DIM, fontSize = 11.sp,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
             )
         }
 
-        // 新版提示
-        updateInfo?.let { info ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF17251C))
-                    .border(1.dp, LINE, RoundedCornerShape(10.dp))
-                    .clickable(enabled = !updating) {
-                        scope.launch {
-                            updating = true
-                            updatePct = 0
-                            try {
-                                val f = Updater.download(ctx, info.url) { p -> updatePct = p }
-                                Updater.install(ctx, f)
-                                updateInfo = null
-                            } catch (e: Exception) {
-                                calNote = "更新失败：${e.message ?: "未知错误"}"
-                                updateInfo = null
-                            } finally {
-                                updating = false
-                            }
-                        }
-                    }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("⬆️", fontSize = 15.sp)
-                Spacer(Modifier.width(9.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        if (updating) "正在下载 $updatePct%" else "有新版本",
-                        color = TX, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        if (updating) "下载完会自动打开安装器"
-                        else String.format(Locale.US, "%.1f MB · 点击下载并安装", info.sizeMb),
-                        color = DIM, fontSize = 11.sp,
-                    )
-                }
-                if (!updating) {
-                    Text("更新", color = GREEN, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        Refreshable(busy, { fetchAll(phone, pwd) }, Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                data == null && busy -> CenterBox {
-                    CircularProgressIndicator(color = BLUE)
-                }
-
-                data == null -> CenterBox {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("还没有数据", color = DIM, fontSize = 15.sp)
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            "重试", color = BLUE, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(CARD_ON)
-                                .clickable { fetchAll(phone, pwd) }
-                                .padding(horizontal = 24.dp, vertical = 10.dp),
-                        )
-                    }
-                }
-
-                else -> TodoList(list, tab)
-            }
-        }
+        // 底部导航
+        BottomNav(tab, hwOpen, examOpen) { tab = it }
     }
 
     if (showLogout) {
         AlertDialog(
             onDismissRequest = { showLogout = false },
-            containerColor = CARD,
-            title = { Text("账号", color = TX, fontWeight = FontWeight.Bold) },
+            containerColor = c.card,
+            title = { Text("账号", color = c.tx, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "当前账号：${phone.replaceRange(3, 7, "****")}\n\n退出后需要重新登录学习通。",
-                    color = DIM, fontSize = 14.sp,
+                    "当前账号：${maskPhone(phone)}\n\n退出后需要重新登录学习通。",
+                    color = c.dim, fontSize = 14.sp,
                 )
             },
             confirmButton = {
@@ -538,11 +680,186 @@ fun App() {
                     loggedIn = false
                     error = null
                     note = null
-                }) { Text("退出登录", color = RED, fontWeight = FontWeight.Bold) }
+                    tab = 0
+                }) { Text("退出登录", color = c.red, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showLogout = false }) { Text("取消", color = DIM) }
+                TextButton(onClick = { showLogout = false }) { Text("取消", color = c.dim) }
             },
+        )
+    }
+}
+
+// ───────────────────────── 底部导航 ─────────────────────────
+@Composable
+private fun BottomNav(tab: Int, hwCount: Int, examCount: Int, onTab: (Int) -> Unit) {
+    val c = LocalColors.current
+    Column(Modifier.fillMaxWidth().background(c.card)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NavItem("📝", "作业", hwCount, tab == 0, c.blue, Modifier.weight(1f)) { onTab(0) }
+            NavItem("🎓", "考试", examCount, tab == 1, c.purple, Modifier.weight(1f)) { onTab(1) }
+            NavItem("👤", "我的", null, tab == 2, c.tx, Modifier.weight(1f)) { onTab(2) }
+        }
+    }
+}
+
+@Composable
+private fun NavItem(
+    icon: String,
+    label: String,
+    count: Int?,
+    selected: Boolean,
+    accent: Color,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val c = LocalColors.current
+    Column(
+        modifier.clickable { onClick() }.padding(vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(icon, fontSize = 17.sp)
+            if (count != null && count > 0) {
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) accent.copy(alpha = 0.22f) else c.chipOn)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        count.toString(),
+                        color = if (selected) accent else c.dim,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            label,
+            color = if (selected) accent else c.dim,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        )
+    }
+}
+
+// ───────────────────────── 我的 ─────────────────────────
+@Composable
+private fun MineScreen(
+    phone: String,
+    themeMode: String,
+    onTheme: (String) -> Unit,
+    onLogout: () -> Unit,
+    updated: String,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalColors.current
+    LazyColumn(
+        modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+    ) {
+        // 账号
+        item(key = "account") {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.card)
+                    .border(1.dp, c.line, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("👤", fontSize = 20.sp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("账号管理", color = c.dim, fontSize = 12.sp)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            maskPhone(phone),
+                            color = c.tx, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Text(
+                        "退出",
+                        color = c.red, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onLogout() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+
+        // 偏好设置
+        item(key = "prefs") {
+            Spacer(Modifier.height(14.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.card)
+                    .border(1.dp, c.line, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+            ) {
+                Text("⚙️ 偏好设置", color = c.tx, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(16.dp))
+                Text("主题", color = c.dim, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ThemeChip("跟随系统", themeMode == "auto") { onTheme("auto") }
+                    ThemeChip("浅色", themeMode == "light") { onTheme("light") }
+                    ThemeChip("深色", themeMode == "dark") { onTheme("dark") }
+                }
+            }
+        }
+
+        // 关于
+        item(key = "about") {
+            Spacer(Modifier.height(14.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.card)
+                    .border(1.dp, c.line, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+            ) {
+                Text("ℹ️ 关于", color = c.tx, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Text("学习通待办 ${BuildConfig.VERSION_NAME}", color = c.dim, fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+                Text("数据来自学习通只读查询 · 更新于 $updated", color = c.dim, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                Text("账号密码只存在本机，不经过任何服务器", color = c.dim, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val c = LocalColors.current
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) c.blue else c.chipOn)
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Text(
+            label,
+            color = if (selected) Color.White else c.tx,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
         )
     }
 }
@@ -558,18 +875,19 @@ private fun LoginScreen(
     error: String?,
     onLogin: () -> Unit,
 ) {
+    val c = LocalColors.current
     Column(
         Modifier
             .fillMaxSize()
-            .background(BG)
+            .background(c.bg)
             .padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("学习通待办", color = TX, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text("学习通待办", color = c.tx, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))
         Text(
             "登录你的学习通账号，\n自动列出没交的作业和没考的试。",
-            color = DIM, fontSize = 14.sp,
+            color = c.dim, fontSize = 14.sp,
         )
         Spacer(Modifier.height(34.dp))
 
@@ -602,7 +920,7 @@ private fun LoginScreen(
 
         if (error != null) {
             Spacer(Modifier.height(14.dp))
-            Text(error, color = RED, fontSize = 13.sp)
+            Text(error, color = c.red, fontSize = 13.sp)
         }
 
         Spacer(Modifier.height(26.dp))
@@ -610,7 +928,7 @@ private fun LoginScreen(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .background(if (busy) CARD_ON else BLUE)
+                .background(if (busy) c.cardOn else c.blue)
                 .clickable(enabled = !busy) { onLogin() }
                 .padding(vertical = 15.dp),
             contentAlignment = Alignment.Center,
@@ -618,15 +936,18 @@ private fun LoginScreen(
             if (busy) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(
-                        color = BLUE,
+                        color = c.blue,
                         strokeWidth = 2.dp,
                         modifier = Modifier.width(18.dp).height(18.dp),
                     )
                     Spacer(Modifier.width(10.dp))
-                    Text("正在登录并抓取…", color = DIM, fontSize = 15.sp)
+                    Text("正在登录并抓取…", color = c.dim, fontSize = 15.sp)
                 }
             } else {
-                Text("登录并抓取", color = Color(0xFF08131F), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "登录并抓取", color = Color.White,
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                )
             }
         }
 
@@ -634,13 +955,13 @@ private fun LoginScreen(
         Text(
             "账号密码只存在这台手机上，直接向学习通请求，不经过任何第三方服务器。\n" +
                     "所有操作只读，不会修改学习通里的任何数据。",
-            color = Color(0xFF5D6474), fontSize = 11.sp, textAlign = TextAlign.Center,
+            color = c.dim, fontSize = 11.sp, textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
     }
 }
 
-// ───────────────────────── 组件 ─────────────────────────
+// ───────────────────────── 通用组件 ─────────────────────────
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Refreshable(
@@ -659,63 +980,13 @@ private fun Refreshable(
 }
 
 @Composable
-private fun TabButton(
-    text: String,
-    count: Int,
-    selected: Boolean,
-    accent: Color,
-    modifier: Modifier,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) CARD_ON else CARD)
-            .border(1.dp, if (selected) LINE_ON else LINE, RoundedCornerShape(14.dp))
-            .clickable { onClick() }
-            .padding(vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text,
-                color = if (selected) accent else DIM,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.width(6.dp))
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (selected) accent.copy(alpha = 0.22f) else CHIP_ON)
-                    .padding(horizontal = 7.dp, vertical = 1.dp),
-            ) {
-                Text(
-                    count.toString(),
-                    color = if (selected) accent else TX,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Box(
-            Modifier
-                .width(36.dp)
-                .height(3.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(if (selected) accent else Color.Transparent),
-        )
-    }
-}
-
-@Composable
 private fun CenterBox(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
 }
 
 @Composable
 private fun TodoList(list: List<Todo>, tab: Int) {
+    val c = LocalColors.current
     val now = System.currentTimeMillis()
 
     if (list.isEmpty()) {
@@ -725,14 +996,13 @@ private fun TodoList(list: List<Todo>, tab: Int) {
                 Spacer(Modifier.height(14.dp))
                 Text(
                     if (tab == 0) "没有作业" else "没有考试",
-                    color = DIM, fontSize = 15.sp,
+                    color = c.dim, fontSize = 15.sp,
                 )
             }
         }
         return
     }
 
-    // 有截止时间的按时间升序，没抓到的排最后
     val entries = list
         .sortedWith(compareBy({ if (it.sortMs == 0L) 1 else 0 }, { it.sortMs }))
         .map {
@@ -740,7 +1010,6 @@ private fun TodoList(list: List<Todo>, tab: Int) {
             Entry(it, t - now, t > 0L && t < now)
         }
 
-    // 用户要求：批完的（已完成）不显示；没交的进主列表；逾期和待批阅各折叠一栏
     val pending = entries.filter { it.t.isTodo && !it.over }
     val overdue = entries.filter { it.t.isTodo && it.over }
     val reviewing = entries.filter { it.t.isSubmitted }
@@ -760,7 +1029,6 @@ private fun TodoList(list: List<Todo>, tab: Int) {
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
     ) {
-        // ── 还要做的 ──
         if (pending.isEmpty()) {
             item(key = "empty") {
                 Column(
@@ -771,7 +1039,7 @@ private fun TodoList(list: List<Todo>, tab: Int) {
                     Spacer(Modifier.height(10.dp))
                     Text(
                         if (tab == 0) "没有未完成的作业" else "没有要考的试",
-                        color = DIM, fontSize = 15.sp,
+                        color = c.dim, fontSize = 15.sp,
                     )
                 }
             }
@@ -784,10 +1052,9 @@ private fun TodoList(list: List<Todo>, tab: Int) {
             }
         }
 
-        // ── 折叠：已逾期 ──
         if (overdue.isNotEmpty()) {
             item(key = "fold_overdue") {
-                FoldHeader("已逾期", overdue.size, RED, showOverdue) { showOverdue = !showOverdue }
+                FoldHeader("已逾期", overdue.size, c.red, showOverdue) { showOverdue = !showOverdue }
             }
             if (showOverdue) {
                 itemsIndexed(overdue, key = { i, e -> "o|${e.t.course}|${e.t.title}|$i" }) { _, e ->
@@ -796,10 +1063,9 @@ private fun TodoList(list: List<Todo>, tab: Int) {
             }
         }
 
-        // ── 折叠：待批阅（交了但老师还没批） ──
         if (reviewing.isNotEmpty()) {
             item(key = "fold_reviewing") {
-                FoldHeader("待批阅", reviewing.size, GREEN, showReviewing) { showReviewing = !showReviewing }
+                FoldHeader("待批阅", reviewing.size, c.green, showReviewing) { showReviewing = !showReviewing }
             }
             if (showReviewing) {
                 itemsIndexed(reviewing, key = { i, e -> "r|${e.t.course}|${e.t.title}|$i" }) { _, e ->
@@ -818,13 +1084,14 @@ private fun FoldHeader(
     expanded: Boolean,
     onToggle: () -> Unit,
 ) {
+    val c = LocalColors.current
     Row(
         Modifier
             .fillMaxWidth()
             .padding(top = 18.dp, bottom = 10.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(CARD)
-            .border(1.dp, LINE, RoundedCornerShape(12.dp))
+            .background(c.card)
+            .border(1.dp, c.line, RoundedCornerShape(12.dp))
             .clickable { onToggle() }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -837,36 +1104,38 @@ private fun FoldHeader(
                 .background(accent)
         )
         Spacer(Modifier.width(10.dp))
-        Text(title, color = TX, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text(title, color = c.tx, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.width(8.dp))
         Text("$count", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.weight(1f))
-        Text(if (expanded) "收起 ▲" else "展开 ▼", color = DIM, fontSize = 12.sp)
+        Text(if (expanded) "收起 ▲" else "展开 ▼", color = c.dim, fontSize = 12.sp)
     }
 }
 
 @Composable
 private fun GroupHeader(name: String, count: Int) {
+    val c = LocalColors.current
     Row(
         Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("$name（$count）", color = DIM, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text("$name（$count）", color = c.dim, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.width(8.dp))
-        Box(Modifier.weight(1f).height(1.dp).background(LINE))
+        Box(Modifier.weight(1f).height(1.dp).background(c.line))
     }
 }
 
 @Composable
 private fun TodoCard(t: Todo, left: Long, over: Boolean, dimmed: Boolean = false) {
+    val c = LocalColors.current
     val ctx = LocalContext.current
     val accent = when {
-        t.isSubmitted -> GREEN
-        over -> RED
-        t.targetMs == 0L -> DIM
-        left < 86_400_000L -> ORANGE
-        left < 259_200_000L -> YELLOW
-        else -> if (t.isExam) PURPLE else BLUE
+        t.isSubmitted -> c.green
+        over -> c.red
+        t.targetMs == 0L -> c.dim
+        left < 86_400_000L -> c.orange
+        left < 259_200_000L -> c.yellow
+        else -> if (t.isExam) c.purple else c.blue
     }
 
     Box(
@@ -875,8 +1144,8 @@ private fun TodoCard(t: Todo, left: Long, over: Boolean, dimmed: Boolean = false
             .padding(bottom = 10.dp)
             .clip(RoundedCornerShape(16.dp))
             .alpha(if (dimmed) 0.5f else 1f)
-            .background(CARD)
-            .border(1.dp, LINE, RoundedCornerShape(16.dp))
+            .background(c.card)
+            .border(1.dp, c.line, RoundedCornerShape(16.dp))
             .drawBehind { drawRect(color = accent, size = Size(4.dp.toPx(), size.height)) }
             .clickable { openChaoxing(ctx, t.url) }
             .padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 13.dp),
@@ -904,7 +1173,7 @@ private fun TodoCard(t: Todo, left: Long, over: Boolean, dimmed: Boolean = false
             Spacer(Modifier.height(7.dp))
             Text(
                 t.title,
-                color = TX,
+                color = c.tx,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
@@ -915,14 +1184,14 @@ private fun TodoCard(t: Todo, left: Long, over: Boolean, dimmed: Boolean = false
                 Text(
                     if (t.due.isBlank()) "截止时间未知"
                     else (if (t.isExam) "考试 " else "截止 ") + fmtShort(t.due),
-                    color = DIM,
+                    color = c.dim,
                     fontSize = 12.sp,
                 )
                 Spacer(Modifier.width(8.dp))
-                if (over) Chip("已过期", RED, RED.copy(alpha = 0.16f))
+                if (over) Chip("已过期", c.red, c.red.copy(alpha = 0.16f))
                 if (t.status.isNotBlank()) {
                     Spacer(Modifier.width(6.dp))
-                    Chip(t.status, DIM, CHIP)
+                    Chip(t.status, c.dim, c.chip)
                 }
             }
         }
