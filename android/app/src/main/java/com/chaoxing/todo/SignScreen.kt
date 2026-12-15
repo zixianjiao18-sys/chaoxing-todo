@@ -2,6 +2,21 @@ package com.chaoxing.todo
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import java.net.URLDecoder
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -85,6 +100,59 @@ private data class ScanOutcome(
 
 private fun maskPhoneS(p: String): String =
     if (p.length >= 7) p.replaceRange(3, 7, "****") else p
+
+private fun scanOptions(): ScanOptions = ScanOptions().apply {
+    setPrompt("对准学习通签到二维码")
+    setBeepEnabled(false)
+    setOrientationLocked(false)
+    setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+}
+
+/** 二维码内容 → enc。兼容「整串是 URL」和「整串就是 enc」两种情况 */
+private fun parseQrEnc(raw: String): String? {
+    val s = raw.trim()
+    if (s.isEmpty()) return null
+    val m = Regex("""[?&]enc=([^&#]+)""").find(s)
+    if (m != null) {
+        val v = m.groupValues[1]
+        return runCatching { URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+    }
+    return s
+}
+
+/** 从相册图片里识别二维码 */
+private fun decodeQrFromUri(ctx: Context, uri: Uri): String? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    runCatching {
+        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    }
+    var sample = 1
+    while (sample < 16 &&
+        (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600)
+    ) sample *= 2
+    val bmp = runCatching {
+        ctx.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(
+                stream, null,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            )
+        }
+    }.getOrNull() ?: return null
+    return decodeQrBitmap(bmp)
+}
+
+private fun decodeQrBitmap(bmp: Bitmap): String? {
+    val w = bmp.width
+    val h = bmp.height
+    if (w <= 0 || h <= 0) return null
+    val pixels = IntArray(w * h)
+    bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+    val source = RGBLuminanceSource(w, h, pixels)
+    val binary = BinaryBitmap(HybridBinarizer(source))
+    val reader = MultiFormatReader()
+    reader.setHints(mapOf(DecodeHintType.TRY_HARDER to true))
+    return runCatching { reader.decodeWithState(binary).text }.getOrNull()
+}
 
 private fun loadSignAccounts(prefs: SharedPreferences): List<SignAccount> {
     val raw = prefs.getString(K_SIGN_ACCOUNTS, null) ?: return emptyList()
@@ -235,6 +303,66 @@ fun SignScreen(modifier: Modifier = Modifier) {
     var showAdd by remember { mutableStateOf(false) }
     val sessions = remember { ConcurrentHashMap<String, AccountSession>() }
     val signedIds = remember { HashSet<String>() }
+    var scanTarget by remember { mutableStateOf<String?>(null) }
+    var scanned by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { res ->
+        val target = scanTarget
+        val raw = res.contents
+        if (!raw.isNullOrBlank() && target != null) {
+            val enc = parseQrEnc(raw)
+            if (enc != null) scanned = scanned + (target to enc)
+            else errors = errors + "二维码里没解析出 enc"
+        }
+        scanTarget = null
+    }
+
+    val pickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        val target = scanTarget
+        if (uri != null && target != null) {
+            scope.launch {
+                val raw = withContext(Dispatchers.IO) { decodeQrFromUri(ctx, uri) }
+                val enc = raw?.let { parseQrEnc(it) }
+                if (enc != null) scanned = scanned + (target to enc)
+                else errors = errors + "这张图片里没识别到二维码"
+                scanTarget = null
+            }
+        } else {
+            scanTarget = null
+        }
+    }
+
+    val camPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            runCatching { scanLauncher.launch(scanOptions()) }
+        } else {
+            errors = errors + "没给相机权限，扫不了二维码"
+            scanTarget = null
+        }
+    }
+
+    fun startScan(activeId: String) {
+        scanTarget = activeId
+        val granted = ContextCompat.checkSelfPermission(
+            ctx, android.Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            runCatching { scanLauncher.launch(scanOptions()) }
+                .onFailure { errors = errors + "打不开扫码界面：${it.message}" }
+        } else {
+            camPermLauncher.launch(android.Manifest.permission.CAMERA)
+        }
+    }
+
+    fun startPick(activeId: String) {
+        scanTarget = activeId
+        runCatching { pickLauncher.launch("image/*") }
+            .onFailure { errors = errors + "打不开相册：${it.message}" }
+    }
 
     fun updateAccounts(list: List<SignAccount>) {
         accounts = list
@@ -450,6 +578,9 @@ fun SignScreen(modifier: Modifier = Modifier) {
                     hit = hit,
                     accounts = accounts,
                     busy = signing || checking,
+                    scannedEnc = scanned[hit.activity.activeId],
+                    onScan = { startScan(hit.activity.activeId) },
+                    onPick = { startPick(hit.activity.activeId) },
                     onSign = { input -> doSign(hit, input) },
                 )
             }
@@ -526,10 +657,29 @@ fun SignScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun SignScanBtn(text: String, modifier: Modifier, onClick: () -> Unit) {
+    val c = LocalColors.current
+    Box(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(c.cardOn)
+            .border(1.dp, c.line, RoundedCornerShape(10.dp))
+            .clickable { onClick() }
+            .padding(vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = c.blue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
 private fun SignHitCard(
     hit: SignHit,
     accounts: List<SignAccount>,
     busy: Boolean,
+    scannedEnc: String?,
+    onScan: () -> Unit,
+    onPick: () -> Unit,
     onSign: (SignInput) -> Unit,
 ) {
     val c = LocalColors.current
@@ -539,6 +689,10 @@ private fun SignHitCard(
     var lat by remember { mutableStateOf("") }
     var lon by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
+
+    LaunchedEffect(scannedEnc) {
+        if (!scannedEnc.isNullOrBlank()) enc = scannedEnc
+    }
 
     Column(
         Modifier
@@ -584,6 +738,11 @@ private fun SignHitCard(
                 label = { Text("二维码 enc") },
                 singleLine = true, modifier = Modifier.fillMaxWidth(),
             )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SignScanBtn("📷 扫二维码", Modifier.weight(1f), onScan)
+                SignScanBtn("🖼 从图片识别", Modifier.weight(1f), onPick)
+            }
             Spacer(Modifier.height(6.dp))
         }
         if (a.otherId == 2 || a.otherId == 4) {
