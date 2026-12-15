@@ -234,16 +234,20 @@ class SignApi(val api: ChaoxingApi) {
 
     /** 拍照签到：从超星云盘根目录找 0.jpg / 0.png，返回 objectId */
     fun getObjectId(): String? {
-        val root = runCatching { session.request("https://pan-yz.chaoxing.com") }.getOrNull() ?: return null
-        val encVal = Regex("""enc ="([^"]*)"""").find(root)?.groupValues?.get(1) ?: return null
-        val rootDir = Regex("""_rootdir = "([^"]*)"""").find(root)?.groupValues?.get(1) ?: return null
-        val params = "puid=0&shareid=0&parentId=$rootDir&page=1&size=50&enc=${enc(encVal)}"
-        val form = mapOf(
-            "puid" to "0", "shareid" to "0", "parentId" to rootDir,
-            "page" to "1", "size" to "50", "enc" to encVal,
-        )
+        val index = runCatching {
+            session.request("https://pan-yz.cldisk.com/pcuserpan/index")
+        }.getOrNull() ?: return null
+        val encstr = Regex("""const encstr = "([0-9a-f]+)"""").find(index)?.groupValues?.get(1)
+            ?: return null
+        val rootdir = Regex("""const rootdir = "(\d+)"""").find(index)?.groupValues?.get(1)
+            ?: return null
+        val puid = Regex("""const currentPuid = "(\d+)"""").find(index)?.groupValues?.get(1)
+            ?: return null
+        val url = "https://pan-yz.cldisk.com/opt/listres" +
+                "?puid=$puid&shareid=0&parentId=$rootdir&page=1&size=100&enc=$encstr" +
+                "&filterType=&orderField=&orderType="
         val body = runCatching {
-            session.request("https://pan-yz.chaoxing.com/opt/listres?$params", form = form)
+            session.request(url, referer = "https://pan-yz.cldisk.com/pcuserpan/index")
         }.getOrNull() ?: return null
         val j = runCatching { JSONObject(body) }.getOrNull() ?: return null
         val list = j.optJSONArray("list") ?: return null
@@ -253,6 +257,8 @@ class SignApi(val api: ChaoxingApi) {
             if (n == "0.jpg" || n == "0.png") {
                 val oid = f.optString("objectId")
                 if (oid.isNotBlank()) return oid
+                val id = f.optString("id")
+                if (id.isNotBlank()) return id
             }
         }
         return null
