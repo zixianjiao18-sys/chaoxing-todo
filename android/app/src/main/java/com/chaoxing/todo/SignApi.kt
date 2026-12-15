@@ -51,6 +51,7 @@ data class SignAccount(
     val phone: String,
     val password: String,
     val name: String = "",
+    val note: String = "",
 )
 
 class SignApi(val api: ChaoxingApi) {
