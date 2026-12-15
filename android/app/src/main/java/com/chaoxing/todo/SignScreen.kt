@@ -1,0 +1,636 @@
+package com.chaoxing.todo
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+
+private const val K_SIGN_ACCOUNTS = "sign_accounts"
+
+private data class SignHit(
+    val activity: SignActivity,
+    val phones: List<String>,
+)
+
+private data class SignInput(
+    val code: String = "",
+    val enc: String = "",
+    val lat: String = "",
+    val lon: String = "",
+    val address: String = "",
+)
+
+private class AccountSession(val account: SignAccount) {
+    val api = ChaoxingApi()
+    val sign = SignApi(api)
+    var name: String = account.name
+}
+
+private data class ScanOutcome(
+    val hits: List<SignHit>,
+    val errors: List<String>,
+    val names: Map<String, String>,
+)
+
+private fun maskPhoneS(p: String): String =
+    if (p.length >= 7) p.replaceRange(3, 7, "****") else p
+
+private fun loadSignAccounts(prefs: SharedPreferences): List<SignAccount> {
+    val raw = prefs.getString(K_SIGN_ACCOUNTS, null) ?: return emptyList()
+    return runCatching {
+        val arr = JSONArray(raw)
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val phone = o.optString("phone")
+            if (phone.isBlank()) null
+            else SignAccount(phone, o.optString("password"), o.optString("name"))
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun saveSignAccounts(prefs: SharedPreferences, list: List<SignAccount>) {
+    val arr = JSONArray()
+    list.forEach { a ->
+        arr.put(JSONObject().apply {
+            put("phone", a.phone)
+            put("password", a.password)
+            put("name", a.name)
+        })
+    }
+    prefs.edit().putString(K_SIGN_ACCOUNTS, arr.toString()).apply()
+}
+
+/** 并行扫描所有账号的进行中签到（最多 3 个账号同时登） */
+private suspend fun scanSign(
+    accounts: List<SignAccount>,
+    cache: MutableMap<String, AccountSession>,
+    onProgress: (String) -> Unit,
+): ScanOutcome = coroutineScope {
+    val sem = Semaphore(3)
+    val actMap = ConcurrentHashMap<String, SignActivity>()
+    val hitsMap = ConcurrentHashMap<String, MutableList<String>>()
+    val names = ConcurrentHashMap<String, String>()
+    val errors = Collections.synchronizedList(ArrayList<String>())
+
+    accounts.map { acc ->
+        async(Dispatchers.IO) {
+            sem.withPermit {
+                try {
+                    val sess = AccountSession(acc)
+                    sess.api.login(acc.phone, acc.password)
+                    val nm = sess.sign.resolveName().ifBlank { acc.name }
+                    if (nm.isNotBlank()) {
+                        names[acc.phone] = nm
+                        sess.name = nm
+                    }
+                    cache[acc.phone] = sess
+                    onProgress("${nm.ifBlank { maskPhoneS(acc.phone) }}：查课程…")
+                    val cs = sess.sign.courses()
+                    for (c in cs) {
+                        val act = runCatching { sess.sign.activeSign(c) }.getOrNull() ?: continue
+                        actMap.putIfAbsent(act.activeId, act)
+                        hitsMap.computeIfAbsent(act.activeId) {
+                            Collections.synchronizedList(ArrayList())
+                        }.add(acc.phone)
+                    }
+                    onProgress("${nm.ifBlank { maskPhoneS(acc.phone) }}：完成")
+                } catch (e: Exception) {
+                    errors.add("${acc.name.ifBlank { maskPhoneS(acc.phone) }}：${e.message ?: "登录失败"}")
+                }
+            }
+        }
+    }.awaitAll()
+
+    val hits = actMap.values.map { act ->
+        SignHit(activity = act, phones = hitsMap[act.activeId].orEmpty().distinct())
+    }.sortedByDescending { it.activity.startTime }
+    ScanOutcome(hits, errors.toList(), names.toMap())
+}
+
+/** 对一条签到活动，用缓存里的会话把涉及的账号逐个签一遍 */
+private suspend fun performSign(
+    hit: SignHit,
+    input: SignInput,
+    accounts: List<SignAccount>,
+    sessions: Map<String, AccountSession>,
+): List<String> = withContext(Dispatchers.IO) {
+    val out = ArrayList<String>()
+    val a = hit.activity
+    for (phone in hit.phones) {
+        val sess = sessions[phone]
+        val label = sess?.name?.ifBlank { null }
+            ?: accounts.firstOrNull { it.phone == phone }?.name?.ifBlank { null }
+            ?: maskPhoneS(phone)
+        if (sess == null) {
+            out.add("$label：需要重新检测（会话过期）")
+            continue
+        }
+        if (a.needsCode && input.code.isBlank()) {
+            out.add("$label：缺少签到码")
+            continue
+        }
+        if (a.needsEnc && input.enc.isBlank()) {
+            out.add("$label：缺少二维码 enc")
+            continue
+        }
+        if (a.needsLocation && (input.lat.isBlank() || input.lon.isBlank() || input.address.isBlank())) {
+            out.add("$label：缺少位置（纬度/经度/地址）")
+            continue
+        }
+        val nm = sess.sign.displayName.ifBlank { sess.name }
+        val res = runCatching {
+            sess.sign.preSign(a)
+            when (a.otherId) {
+                0 -> if (sess.sign.isPhotoSign(a.activeId)) {
+                    val oid = sess.sign.getObjectId()
+                    if (oid == null) "云盘根目录没有 0.jpg / 0.png"
+                    else sess.sign.signPhoto(a, nm, oid)
+                } else {
+                    sess.sign.signGeneral(a, nm)
+                }
+
+                3, 5 -> sess.sign.signWithCode(a, nm, input.code)
+                4 -> sess.sign.signLocation(a, nm, input.lat, input.lon, input.address)
+                2 -> sess.sign.signQrcode(
+                    a, nm, input.enc,
+                    input.lat.ifBlank { "0" },
+                    input.lon.ifBlank { "0" },
+                    input.address,
+                )
+
+                else -> "不支持的签到类型"
+            }
+        }.getOrElse { e -> "出错：${e.message ?: ""}" }
+        out.add("$label：" + if (res == "success") "签到成功" else res.ifBlank { "无返回" })
+    }
+    out
+}
+
+@Composable
+fun SignScreen(modifier: Modifier = Modifier) {
+    val c = LocalColors.current
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("todo", Context.MODE_PRIVATE) }
+    val scope = rememberCoroutineScope()
+
+    var accounts by remember { mutableStateOf(loadSignAccounts(prefs)) }
+    var checking by remember { mutableStateOf(false) }
+    var signing by remember { mutableStateOf(false) }
+    var auto by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf("") }
+    var hits by remember { mutableStateOf<List<SignHit>>(emptyList()) }
+    var errors by remember { mutableStateOf<List<String>>(emptyList()) }
+    var log by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showAdd by remember { mutableStateOf(false) }
+    val sessions = remember { ConcurrentHashMap<String, AccountSession>() }
+    val signedIds = remember { HashSet<String>() }
+
+    fun updateAccounts(list: List<SignAccount>) {
+        accounts = list
+        saveSignAccounts(prefs, list)
+    }
+
+    fun runScan(autoMode: Boolean) {
+        if (checking || signing) return
+        if (accounts.isEmpty()) {
+            progress = "先在下面添加一个学习通账号"
+            return
+        }
+        checking = true
+        progress = "登录中…"
+        errors = emptyList()
+        scope.launch {
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    scanSign(accounts, sessions) { m ->
+                        scope.launch { progress = m }
+                    }
+                }
+                hits = outcome.hits
+                errors = outcome.errors
+                progress = "检测完成：${outcome.hits.size} 个进行中的签到"
+                if (outcome.names.isNotEmpty()) {
+                    val updated = accounts.map { a ->
+                        val n = outcome.names[a.phone]
+                        if (n != null && n != a.name) a.copy(name = n) else a
+                    }
+                    if (updated != accounts) {
+                        accounts = updated
+                        saveSignAccounts(prefs, updated)
+                    }
+                }
+                if (autoMode) {
+                    val todo = outcome.hits.filter {
+                        it.activity.otherId == 0 && it.activity.activeId !in signedIds
+                    }
+                    if (todo.isNotEmpty()) {
+                        val lines = ArrayList<String>()
+                        for (h in todo) {
+                            val r = performSign(h, SignInput(), accounts, sessions)
+                            lines.addAll(r)
+                            if (r.any { it.contains("签到成功") }) signedIds.add(h.activity.activeId)
+                        }
+                        log = lines
+                    }
+                }
+            } catch (e: Exception) {
+                errors = listOf(e.message ?: "检测失败")
+                progress = ""
+            } finally {
+                checking = false
+            }
+        }
+    }
+
+    fun doSign(hit: SignHit, input: SignInput) {
+        if (signing || checking) return
+        signing = true
+        log = emptyList()
+        scope.launch {
+            try {
+                val r = performSign(hit, input, accounts, sessions)
+                log = r
+                if (r.any { it.contains("签到成功") }) signedIds.add(hit.activity.activeId)
+            } catch (e: Exception) {
+                log = listOf("出错：${e.message}")
+            } finally {
+                signing = false
+            }
+        }
+    }
+
+    // 自动监听：App 保持运行时每 60 秒扫一轮
+    LaunchedEffect(auto) {
+        if (auto) {
+            while (isActive) {
+                if (!checking && !signing) runScan(true)
+                delay(60_000)
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+    ) {
+        item(key = "acc_head") {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "代签账号（${accounts.size}）",
+                    color = c.tx, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "＋ 添加",
+                    color = c.blue, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showAdd = true }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+        }
+
+        if (accounts.isEmpty()) {
+            item(key = "acc_empty") {
+                Text(
+                    "还没有代签账号。点「＋ 添加」输入同学的学习通手机号和密码，就能一次性帮多个人签到。",
+                    color = c.dim, fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
+        } else {
+            items(accounts, key = { "acc_${it.phone}" }) { a ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.card)
+                        .border(1.dp, c.line, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            a.name.ifBlank { maskPhoneS(a.phone) },
+                            color = c.tx, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                        )
+                        if (a.name.isNotBlank()) {
+                            Text(maskPhoneS(a.phone), color = c.dim, fontSize = 11.sp)
+                        }
+                    }
+                    Text(
+                        "删除", color = c.red, fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                sessions.remove(a.phone)
+                                updateAccounts(accounts.filter { it.phone != a.phone })
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+
+        item(key = "actions") {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (checking) c.cardOn else c.blue)
+                        .clickable(enabled = !checking && !signing) { runScan(false) }
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (checking) "检测中…" else "检测进行中的签到",
+                        color = if (checking) c.dim else Color.White,
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                    )
+                }
+                Text(
+                    if (auto) "● 监听中" else "○ 自动监听",
+                    color = if (auto) c.green else c.dim,
+                    fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { auto = !auto }
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                )
+            }
+            if (auto) {
+                Text(
+                    "每 60 秒检测一次：普通签到会自动签；二维码 / 手势 / 签到码 / 位置需要手动填参数。App 需保持运行。",
+                    color = c.dim, fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            if (progress.isNotBlank()) {
+                Text(
+                    progress, color = c.dim, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+
+        if (errors.isNotEmpty()) {
+            item(key = "errors") {
+                Column(Modifier.padding(top = 8.dp)) {
+                    errors.forEach { e ->
+                        Text("⚠ $e", color = c.red, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        items(hits, key = { "hit_${it.activity.activeId}" }) { hit ->
+            key(hit.activity.activeId) {
+                SignHitCard(
+                    hit = hit,
+                    accounts = accounts,
+                    busy = signing || checking,
+                    onSign = { input -> doSign(hit, input) },
+                )
+            }
+        }
+
+        if (log.isNotEmpty()) {
+            item(key = "sign_log") {
+                Column(
+                    Modifier
+                        .padding(top = 12.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.card)
+                        .border(1.dp, c.line, RoundedCornerShape(12.dp))
+                        .padding(14.dp),
+                ) {
+                    Text("代签结果", color = c.tx, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    log.forEach { line ->
+                        Text(
+                            line,
+                            color = if (line.contains("签到成功")) c.green else c.orange,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAdd) {
+        var ph by remember { mutableStateOf("") }
+        var pw by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAdd = false },
+            containerColor = c.card,
+            title = { Text("添加代签账号", color = c.tx, fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(
+                        "输入同学的学习通手机号和密码，账号只保存在本机，用来帮他签到时登录。",
+                        color = c.dim, fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = ph, onValueChange = { ph = it },
+                        label = { Text("手机号") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = pw, onValueChange = { pw = it },
+                        label = { Text("密码") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val p = ph.trim()
+                    if (p.length >= 5 && pw.isNotBlank()) {
+                        val list = accounts.filter { it.phone != p } + SignAccount(p, pw.trim())
+                        updateAccounts(list)
+                        showAdd = false
+                    }
+                }) { Text("保存", color = c.blue, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAdd = false }) { Text("取消", color = c.dim) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SignHitCard(
+    hit: SignHit,
+    accounts: List<SignAccount>,
+    busy: Boolean,
+    onSign: (SignInput) -> Unit,
+) {
+    val c = LocalColors.current
+    val a = hit.activity
+    var code by remember { mutableStateOf("") }
+    var enc by remember { mutableStateOf("") }
+    var lat by remember { mutableStateOf("") }
+    var lon by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.card)
+            .border(1.dp, c.line, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(a.typeName, color = c.blue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                hit.activity.courseName,
+                color = c.dim, fontSize = 12.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(a.name, color = c.tx, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        val names = hit.phones.map { p ->
+            accounts.firstOrNull { it.phone == p }?.name?.ifBlank { null } ?: maskPhoneS(p)
+        }
+        Text(
+            "可签账号（${hit.phones.size}）：${names.joinToString("、")}",
+            color = c.dim, fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+
+        if (a.needsCode) {
+            OutlinedTextField(
+                value = code, onValueChange = { code = it },
+                label = { Text(if (a.otherId == 5) "签到码" else "手势轨迹码") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+        if (a.needsEnc) {
+            OutlinedTextField(
+                value = enc, onValueChange = { enc = it },
+                label = { Text("二维码 enc") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+        if (a.otherId == 2 || a.otherId == 4) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = lat, onValueChange = { lat = it },
+                    label = { Text(if (a.otherId == 2) "纬度（可选）" else "纬度") },
+                    singleLine = true, modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = lon, onValueChange = { lon = it },
+                    label = { Text(if (a.otherId == 2) "经度（可选）" else "经度") },
+                    singleLine = true, modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = address, onValueChange = { address = it },
+                label = { Text(if (a.otherId == 2) "地址（可选）" else "地址") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+        if (a.otherId == 0) {
+            Text(
+                "普通签到直接签；如果老师开了拍照签到，会从超星云盘根目录取 0.jpg / 0.png 提交。",
+                color = c.dim, fontSize = 11.sp,
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (busy) c.cardOn else c.green)
+                .clickable(enabled = !busy) {
+                    onSign(SignInput(code.trim(), enc.trim(), lat.trim(), lon.trim(), address.trim()))
+                }
+                .padding(vertical = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                if (busy) "处理中…" else "帮这 ${hit.phones.size} 人签",
+                color = if (busy) c.dim else Color(0xFF08200F),
+                fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
