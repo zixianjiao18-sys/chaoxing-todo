@@ -257,4 +257,37 @@ class SignApi(val api: ChaoxingApi) {
         }
         return null
     }
+
+    /**
+     * 把选好的照片上传到本账号的超星云盘，返回 objectId。
+     * 流程：GET /api/token/uservalid 拿 _token → POST /upload?puid=UID&_token=...
+     *      multipart 字段 file（文件名用 0.jpg，和云盘 0.jpg 约定一致）。
+     */
+    fun uploadPhoto(bytes: ByteArray, fileName: String = "0.jpg"): String {
+        val tokenBody = session.request("https://pan-yz.chaoxing.com/api/token/uservalid")
+        val tj = runCatching { JSONObject(tokenBody) }.getOrNull()
+        val token = tj?.optString("_token").orEmpty()
+        if (token.isBlank()) throw RuntimeException("拿不到云盘上传 token（登录可能失效）")
+
+        val puid = session.cookie("UID")
+            ?: session.cookie("_uid")
+            ?: session.cookie("sso_puid")
+            ?: ""
+        if (puid.isBlank()) throw RuntimeException("缺少 UID")
+
+        val url = "https://pan-yz.chaoxing.com/upload?puid=${enc(puid)}&_token=${enc(token)}"
+        val body = session.upload(
+            url = url,
+            field = "file",
+            fileName = fileName,
+            contentType = "image/jpeg",
+            bytes = bytes,
+            referer = "https://pan-yz.chaoxing.com/",
+        )
+        val j = runCatching { JSONObject(body) }.getOrNull()
+        val oid = j?.optString("objectid").orEmpty()
+            .ifBlank { j?.optString("objectId").orEmpty() }
+        if (oid.isBlank()) throw RuntimeException("上传失败：${body.take(80)}")
+        return oid
+    }
 }
