@@ -108,6 +108,46 @@ class Session {
                 throw RuntimeException("HTTP $code ${text.take(100)}")
             }
             return text
+    /** multipart/form-data 上传单个文件（云盘传图用） */
+    fun upload(
+        url: String,
+        field: String,
+        fileName: String,
+        contentType: String,
+        bytes: ByteArray,
+        referer: String? = null,
+    ): String {
+        val boundary = "----CxTodoBoundary" + System.nanoTime()
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 15000
+        conn.readTimeout = 30000
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.setRequestProperty("User-Agent", UA)
+        conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
+        referer?.let { conn.setRequestProperty("Referer", it) }
+        cookieHeader()?.let { conn.setRequestProperty("Cookie", it) }
+        conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+
+        val head = ("--$boundary\r\n" +
+                "Content-Disposition: form-data; name=\"$field\"; filename=\"$fileName\"\r\n" +
+                "Content-Type: $contentType\r\n\r\n").toByteArray(Charsets.UTF_8)
+        val tail = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+
+        try {
+            conn.outputStream.use { out ->
+                out.write(head)
+                out.write(bytes)
+                out.write(tail)
+            }
+            absorb(conn)
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code !in 200..299) {
+                throw RuntimeException("HTTP $code ${text.take(100)}")
+            }
+            return text
         } finally {
             conn.disconnect()
         }
