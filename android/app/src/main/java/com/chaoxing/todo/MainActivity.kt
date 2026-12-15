@@ -92,7 +92,7 @@ private const val K_THEME = "theme"          // auto / light / dark
 private const val FRESH_MS = 30 * 60 * 1000L
 
 // ───────────────────────── 主题 ─────────────────────────
-private data class AppColors(
+internal data class AppColors(
     val bg: Color,
     val card: Color,
     val cardOn: Color,
@@ -146,7 +146,7 @@ private val LightColors = AppColors(
     chipOn = Color(0xFFE2E5EE),
 )
 
-private val LocalColors = staticCompositionLocalOf { DarkColors }
+internal val LocalColors = staticCompositionLocalOf { DarkColors }
 
 // ───────────────────────── 模型 ─────────────────────────
 data class Payload(val updated: String, val hw: List<Todo>, val exam: List<Todo>)
@@ -332,7 +332,7 @@ private fun AppContent(
     var progressText by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
-    var tab by remember { mutableStateOf(0) }          // 0 作业 / 1 考试 / 2 我的
+    var tab by remember { mutableStateOf(0) }          // 0 作业 / 1 考试 / 2 签到 / 3 我的
     var showLogout by remember { mutableStateOf(false) }
 
     var calOk by remember { mutableStateOf(CalendarSync.hasPermission(ctx)) }
@@ -482,6 +482,7 @@ private fun AppContent(
                     when (tab) {
                         0 -> "学习通 · 作业"
                         1 -> "学习通 · 考试"
+                        2 -> "学习通 · 签到"
                         else -> "我的"
                     },
                     color = c.tx, fontSize = 22.sp, fontWeight = FontWeight.Bold,
@@ -493,7 +494,7 @@ private fun AppContent(
                     color = c.dim, fontSize = 12.sp,
                 )
             }
-            if (tab != 2) {
+            if (tab == 0 || tab == 1) {
                 Text(
                     if (busy) "抓取中…" else "刷新",
                     color = if (busy) c.dim else c.blue,
@@ -639,19 +640,23 @@ private fun AppContent(
             }
 
             else -> {
-                MineScreen(
-                    phone = phone,
-                    themeMode = themeMode,
-                    onTheme = onThemeMode,
-                    onLogout = { showLogout = true },
-                    updated = data?.updated ?: "—",
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
+                if (tab == 2) {
+                    SignScreen(Modifier.weight(1f).fillMaxWidth())
+                } else {
+                    MineScreen(
+                        phone = phone,
+                        themeMode = themeMode,
+                        onTheme = onThemeMode,
+                        onLogout = { showLogout = true },
+                        updated = data?.updated ?: "—",
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                }
             }
         }
 
         // 状态提示（作业/考试页）
-        if (tab != 2 && !busy && (note != null || error != null)) {
+        if ((tab == 0 || tab == 1) && !busy && (note != null || error != null)) {
             Text(
                 error ?: note!!,
                 color = if (error != null) c.red else c.dim,
@@ -707,7 +712,8 @@ private fun BottomNav(tab: Int, hwCount: Int, examCount: Int, onTab: (Int) -> Un
         ) {
             NavItem("📝", "作业", hwCount, tab == 0, c.blue, Modifier.weight(1f)) { onTab(0) }
             NavItem("🎓", "考试", examCount, tab == 1, c.purple, Modifier.weight(1f)) { onTab(1) }
-            NavItem("👤", "我的", null, tab == 2, c.tx, Modifier.weight(1f)) { onTab(2) }
+            NavItem("✅", "签到", null, tab == 2, c.green, Modifier.weight(1f)) { onTab(2) }
+            NavItem("👤", "我的", null, tab == 3, c.tx, Modifier.weight(1f)) { onTab(3) }
         }
     }
 }
