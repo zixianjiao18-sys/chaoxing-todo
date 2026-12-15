@@ -108,6 +108,11 @@ class Session {
                 throw RuntimeException("HTTP $code ${text.take(100)}")
             }
             return text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** multipart/form-data 上传单个文件（云盘传图用） */
     fun upload(
         url: String,
