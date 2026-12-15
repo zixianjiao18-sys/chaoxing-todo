@@ -75,6 +75,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 private const val K_SIGN_ACCOUNTS = "sign_accounts"
 private const val K_SIGN_SELECTED = "sign_selected"
+private const val K_SIGN_PHOTO_OIDS = "sign_photo_oids"
 
 private data class SignHit(
     val activity: SignActivity,
@@ -155,6 +156,50 @@ private fun decodeQrBitmap(bmp: Bitmap): String? {
     val reader = MultiFormatReader()
     reader.setHints(mapOf(DecodeHintType.TRY_HARDER to true))
     return runCatching { reader.decodeWithState(binary).text }.getOrNull()
+}
+
+private fun loadPhotoOids(prefs: SharedPreferences): Map<String, String> {
+    val raw = prefs.getString(K_SIGN_PHOTO_OIDS, null) ?: return emptyMap()
+    return runCatching {
+        val o = JSONObject(raw)
+        val out = HashMap<String, String>()
+        val it = o.keys()
+        while (it.hasNext()) {
+            val k = it.next()
+            val v = o.optString(k)
+            if (k.isNotBlank() && v.isNotBlank()) out[k] = v
+        }
+        out
+    }.getOrDefault(emptyMap())
+}
+
+private fun savePhotoOids(prefs: SharedPreferences, map: Map<String, String>) {
+    val o = JSONObject()
+    map.forEach { (k, v) -> o.put(k, v) }
+    prefs.edit().putString(K_SIGN_PHOTO_OIDS, o.toString()).apply()
+}
+
+/** 选一张图 → 缩小到 1600px 以内 → 压成 JPEG 字节（给云盘上传用） */
+private fun compressImage(ctx: Context, uri: Uri): ByteArray? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    runCatching {
+        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    }
+    var sample = 1
+    while (sample < 16 &&
+        (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600)
+    ) sample *= 2
+    val bmp = runCatching {
+        ctx.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(
+                stream, null,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            )
+        }
+    }.getOrNull() ?: return null
+    val out = java.io.ByteArrayOutputStream()
+    bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+    return out.toByteArray()
 }
 
 private fun loadSignAccounts(prefs: SharedPreferences): List<SignAccount> {
@@ -238,6 +283,7 @@ private suspend fun performSign(
     input: SignInput,
     accounts: List<SignAccount>,
     sessions: Map<String, AccountSession>,
+    photoOids: Map<String, String> = emptyMap(),
 ): List<String> = withContext(Dispatchers.IO) {
     val out = ArrayList<String>()
     val a = hit.activity
@@ -269,8 +315,8 @@ private suspend fun performSign(
             sess.sign.preSign(a)
             when (a.otherId) {
                 0 -> if (sess.sign.isPhotoSign(a.activeId)) {
-                    val oid = sess.sign.getObjectId()
-                    if (oid == null) "云盘根目录没有 0.jpg / 0.png"
+                    val oid = photoOids[phone]?.ifBlank { null } ?: sess.sign.getObjectId()
+                    if (oid == null) "还没上传拍照签到照片（签到页点「上传签到照片」）"
                     else sess.sign.signPhoto(a, nm, oid)
                 } else {
                     sess.sign.signGeneral(a, nm)
@@ -319,6 +365,8 @@ fun SignScreen(modifier: Modifier = Modifier) {
         )
     }
     var editingNote by remember { mutableStateOf<SignAccount?>(null) }
+    var photoOids by remember { mutableStateOf(loadPhotoOids(prefs)) }
+    var uploading by remember { mutableStateOf(false) }
     val sessions = remember { ConcurrentHashMap<String, AccountSession>() }
     val signedIds = remember { HashSet<String>() }
     var scanTarget by remember { mutableStateOf<String?>(null) }
@@ -393,7 +441,7 @@ fun SignScreen(modifier: Modifier = Modifier) {
     }
 
     fun runScan(autoMode: Boolean) {
-        if (checking || signing) return
+        if (checking || signing || uploading) return
         if (accounts.isEmpty()) {
             progress = "先在下面添加一个学习通账号"
             return
@@ -437,7 +485,7 @@ fun SignScreen(modifier: Modifier = Modifier) {
                     if (todo.isNotEmpty()) {
                         val lines = ArrayList<String>()
                         for (h in todo) {
-                            val r = performSign(h, SignInput(), accounts, sessions)
+                            val r = performSign(h, SignInput(), accounts, sessions, photoOids)
                             lines.addAll(r)
                             if (r.any { it.contains("签到成功") }) signedIds.add(h.activity.activeId)
                         }
@@ -454,7 +502,7 @@ fun SignScreen(modifier: Modifier = Modifier) {
     }
 
     fun doSign(hit: SignHit, input: SignInput) {
-        if (signing || checking) return
+        if (signing || checking || uploading) return
         val phones = hit.phones.filter { it in selected }
         if (phones.isEmpty()) {
             log = listOf("没有勾选可签的账号")
@@ -465,7 +513,7 @@ fun SignScreen(modifier: Modifier = Modifier) {
         log = emptyList()
         scope.launch {
             try {
-                val r = performSign(h, input, accounts, sessions)
+                val r = performSign(h, input, accounts, sessions, photoOids)
                 log = r
                 if (r.any { it.contains("签到成功") }) signedIds.add(hit.activity.activeId)
             } catch (e: Exception) {
@@ -474,6 +522,59 @@ fun SignScreen(modifier: Modifier = Modifier) {
                 signing = false
             }
         }
+    }
+
+    /** 选好图片后：给每个勾选的账号上传到它自己的超星云盘，记下 objectId */
+    fun uploadPhotoToAccounts(uri: Uri) {
+        if (uploading || checking || signing) return
+        val chosen = accounts.filter { it.phone in selected }
+        if (chosen.isEmpty()) {
+            log = listOf("先勾选要上传照片的账号")
+            return
+        }
+        uploading = true
+        log = emptyList()
+        scope.launch {
+            val lines = ArrayList<String>()
+            try {
+                val bytes = withContext(Dispatchers.IO) { compressImage(ctx, uri) }
+                if (bytes == null) {
+                    lines.add("读取图片失败")
+                } else {
+                    for (acc in chosen) {
+                        val who = acc.note.ifBlank { acc.name }.ifBlank { maskPhoneS(acc.phone) }
+                        val res = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val sess = sessions[acc.phone] ?: AccountSession(acc).also {
+                                    sessions[acc.phone] = it
+                                }
+                                sess.api.login(acc.phone, acc.password)
+                                sess.sign.uploadPhoto(bytes, "0.jpg")
+                            }
+                        }
+                        if (res.isSuccess) {
+                            photoOids = photoOids + (acc.phone to res.getOrThrow())
+                            savePhotoOids(prefs, photoOids)
+                            lines.add("$who：照片已上传，拍照签到会用它")
+                        } else {
+                            val msg = res.exceptionOrNull()?.message ?: "未知错误"
+                            lines.add("$who：上传失败 $msg")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                lines.add("出错：${e.message}")
+            } finally {
+                log = lines
+                uploading = false
+            }
+        }
+    }
+
+    val photoPickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) uploadPhotoToAccounts(uri)
     }
 
     // 自动监听：App 保持运行时每 60 秒扫一轮
@@ -599,6 +700,9 @@ fun SignScreen(modifier: Modifier = Modifier) {
                                 sessions.remove(a.phone)
                                 updateAccounts(accounts.filter { it.phone != a.phone })
                                 selectPhones(selected - a.phone)
+                                val np = photoOids - a.phone
+                                photoOids = np
+                                savePhotoOids(prefs, np)
                             }
                             .padding(horizontal = 6.dp, vertical = 6.dp),
                     )
@@ -644,6 +748,30 @@ fun SignScreen(modifier: Modifier = Modifier) {
                     modifier = Modifier.padding(top = 6.dp),
                 )
             }
+            Spacer(Modifier.height(8.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (uploading) c.cardOn else c.purple.copy(alpha = 0.16f))
+                    .border(1.dp, c.line, RoundedCornerShape(12.dp))
+                    .clickable(enabled = !uploading && !checking && !signing) {
+                        photoPickLauncher.launch("image/*")
+                    }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (uploading) "正在上传照片…" else "🖼 上传签到照片（给勾选的账号）",
+                    color = if (uploading) c.dim else c.purple,
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                "选一张照片，会分别传到每个勾选账号的超星云盘；拍照签到时自动使用",
+                color = c.dim, fontSize = 11.sp,
+                modifier = Modifier.padding(top = 4.dp),
+            )
             if (progress.isNotBlank()) {
                 Text(
                     progress, color = c.dim, fontSize = 12.sp,
@@ -667,7 +795,7 @@ fun SignScreen(modifier: Modifier = Modifier) {
                 SignHitCard(
                     hit = hit,
                     accounts = accounts,
-                    busy = signing || checking,
+                    busy = signing || checking || uploading,
                     scannedEnc = scanned[hit.activity.activeId],
                     onScan = { startScan(hit.activity.activeId) },
                     onPick = { startPick(hit.activity.activeId) },
