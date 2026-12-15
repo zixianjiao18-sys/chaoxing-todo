@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -58,6 +60,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -468,9 +474,18 @@ private fun AppContent(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, top = 20.dp, bottom = 8.dp),
+                .padding(start = 16.dp, end = 12.dp, top = 18.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Image(
+                painter = painterResource(R.drawable.xiaojian_avatar),
+                contentDescription = "小酱",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp)),
+            )
+            Spacer(Modifier.width(10.dp))
             Column(
                 Modifier
                     .weight(1f)
@@ -480,12 +495,12 @@ private fun AppContent(
             ) {
                 Text(
                     when (tab) {
-                        0 -> "学习通 · 作业"
-                        1 -> "学习通 · 考试"
-                        2 -> "学习通 · 签到"
+                        0 -> "小酱学习帮 · 作业"
+                        1 -> "小酱学习帮 · 考试"
+                        2 -> "小酱学习帮 · 签到"
                         else -> "我的"
                     },
-                    color = c.tx, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                    color = c.tx, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.height(5.dp))
                 Text(
@@ -844,9 +859,20 @@ private fun MineScreen(
                     .border(1.dp, c.line, RoundedCornerShape(16.dp))
                     .padding(16.dp),
             ) {
-                Text("ℹ️ 关于", color = c.tx, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(
+                        painter = painterResource(R.drawable.xiaojian_avatar),
+                        contentDescription = "小酱",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp)),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("关于", color = c.tx, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
                 Spacer(Modifier.height(10.dp))
-                Text("学习通待办 ${BuildConfig.VERSION_NAME}", color = c.dim, fontSize = 13.sp)
+                Text("小酱学习帮 ${BuildConfig.VERSION_NAME}", color = c.dim, fontSize = 13.sp)
                 Spacer(Modifier.height(4.dp))
                 Text("数据来自学习通只读查询 · 更新于 $updated", color = c.dim, fontSize = 12.sp)
                 Spacer(Modifier.height(4.dp))
@@ -894,13 +920,28 @@ private fun LoginScreen(
             .padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("学习通待办", color = c.tx, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(10.dp))
-        Text(
-            "登录你的学习通账号，\n自动列出没交的作业和没考的试。",
-            color = c.dim, fontSize = 14.sp,
+        Image(
+            painter = painterResource(R.drawable.xiaojian_avatar),
+            contentDescription = "小酱",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(120.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .align(Alignment.CenterHorizontally),
         )
-        Spacer(Modifier.height(34.dp))
+        Spacer(Modifier.height(18.dp))
+        Text(
+            "小酱学习帮",
+            color = c.tx, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "你好，我是小酱\n帮你盯作业、考试和签到",
+            color = c.dim, fontSize = 14.sp,
+            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(30.dp))
 
         OutlinedTextField(
             value = phone,
