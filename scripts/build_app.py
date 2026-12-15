@@ -38,10 +38,10 @@ TEMPLATE = r"""<!doctype html>
 <meta name="theme-color" content="#0b0d12">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="学习通待办">
+<meta name="apple-mobile-web-app-title" content="小酱学习帮">
 <link rel="apple-touch-icon" href="data:image/png;base64,__ICON__">
 <link rel="icon" type="image/png" href="data:image/png;base64,__ICON__">
-<title>学习通待办</title>
+<title>小酱学习帮</title>
 <style>
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   :root{
@@ -57,6 +57,8 @@ TEMPLATE = r"""<!doctype html>
     display:flex; flex-direction:column; min-height:100vh;
   }
   header{padding:20px 20px 12px}
+  .brand{display:flex; align-items:center; gap:10px}
+  .brand img{width:42px; height:42px; border-radius:12px; object-fit:cover}
   h1{margin:0; font-size:22px; letter-spacing:.5px; font-weight:700}
   .sub{margin-top:6px; font-size:12px; color:var(--dim)}
   nav{display:flex; gap:10px; padding:0 16px 14px; min-width:0}
@@ -114,7 +116,10 @@ TEMPLATE = r"""<!doctype html>
 </head>
 <body>
 <header>
-  <h1>学习通待办</h1>
+  <div class="brand">
+    <img src="data:image/png;base64,__LOGO__" alt="小酱">
+    <h1>小酱学习帮</h1>
+  </div>
   <div class="sub" id="sub">—</div>
 </header>
 <nav>
@@ -233,10 +238,19 @@ TEMPLATE = r"""<!doctype html>
 
 
 def make_icon(size: int = 180) -> bytes:
-    """画一个 App 图标：深底圆角 + 蓝色清单。返回 PNG 字节。"""
+    """优先用小酱形象 web-assets/xiaojian_icon.png；没有才画默认清单图标。"""
     import io
 
-    from PIL import Image, ImageDraw
+    from PIL import Image
+
+    asset = HERE / "web-assets" / "xiaojian_icon.png"
+    if asset.exists():
+        img = Image.open(asset).convert("RGBA").resize((size, size), Image.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, "PNG", optimize=True)
+        return buf.getvalue()
+
+    from PIL import ImageDraw
 
     S = 512                      # 先按大尺寸画，再缩，边缘更干净
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
@@ -294,7 +308,21 @@ def main() -> int:
     blob = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
 
     icon_b64 = base64.b64encode(make_icon(180)).decode()
-    html = TEMPLATE.replace("__DATA__", blob).replace("__ICON__", icon_b64)
+    logo_b64 = icon_b64
+    try:
+        import io
+        from PIL import Image
+        la = HERE / "web-assets" / "xiaojian_avatar.png"
+        if la.exists():
+            img = Image.open(la).convert("RGBA").resize((96, 96), Image.LANCZOS)
+            ib = io.BytesIO()
+            img.save(ib, "PNG", optimize=True)
+            logo_b64 = base64.b64encode(ib.getvalue()).decode()
+    except Exception:                            # noqa: BLE001
+        pass
+    html = (TEMPLATE.replace("__DATA__", blob)
+            .replace("__ICON__", icon_b64)
+            .replace("__LOGO__", logo_b64))
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html, encoding="utf-8")
