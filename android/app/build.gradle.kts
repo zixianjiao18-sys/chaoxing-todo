@@ -76,4 +76,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    // 扫二维码 / 从截图识别二维码
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }
