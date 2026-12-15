@@ -35,6 +35,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,6 +74,7 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 private const val K_SIGN_ACCOUNTS = "sign_accounts"
+private const val K_SIGN_SELECTED = "sign_selected"
 
 private data class SignHit(
     val activity: SignActivity,
@@ -162,7 +165,7 @@ private fun loadSignAccounts(prefs: SharedPreferences): List<SignAccount> {
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val phone = o.optString("phone")
             if (phone.isBlank()) null
-            else SignAccount(phone, o.optString("password"), o.optString("name"))
+            else SignAccount(phone, o.optString("password"), o.optString("name"), o.optString("note"))
         }
     }.getOrDefault(emptyList())
 }
@@ -174,6 +177,7 @@ private fun saveSignAccounts(prefs: SharedPreferences, list: List<SignAccount>) 
             put("phone", a.phone)
             put("password", a.password)
             put("name", a.name)
+            put("note", a.note)
         })
     }
     prefs.edit().putString(K_SIGN_ACCOUNTS, arr.toString()).apply()
@@ -202,8 +206,9 @@ private suspend fun scanSign(
                         names[acc.phone] = nm
                         sess.name = nm
                     }
+                    val show = acc.note.ifBlank { nm }.ifBlank { maskPhoneS(acc.phone) }
                     cache[acc.phone] = sess
-                    onProgress("${nm.ifBlank { maskPhoneS(acc.phone) }}：查课程…")
+                    onProgress("$show：查课程…")
                     val cs = sess.sign.courses()
                     for (c in cs) {
                         val act = runCatching { sess.sign.activeSign(c) }.getOrNull() ?: continue
@@ -212,9 +217,10 @@ private suspend fun scanSign(
                             Collections.synchronizedList(ArrayList())
                         }.add(acc.phone)
                     }
-                    onProgress("${nm.ifBlank { maskPhoneS(acc.phone) }}：完成")
+                    onProgress("$show：完成")
                 } catch (e: Exception) {
-                    errors.add("${acc.name.ifBlank { maskPhoneS(acc.phone) }}：${e.message ?: "登录失败"}")
+                    val who = acc.note.ifBlank { acc.name }.ifBlank { maskPhoneS(acc.phone) }
+                    errors.add("$who：${e.message ?: "登录失败"}")
                 }
             }
         }
@@ -237,8 +243,10 @@ private suspend fun performSign(
     val a = hit.activity
     for (phone in hit.phones) {
         val sess = sessions[phone]
-        val label = sess?.name?.ifBlank { null }
-            ?: accounts.firstOrNull { it.phone == phone }?.name?.ifBlank { null }
+        val acc = accounts.firstOrNull { it.phone == phone }
+        val label = acc?.note?.ifBlank { null }
+            ?: sess?.name?.ifBlank { null }
+            ?: acc?.name?.ifBlank { null }
             ?: maskPhoneS(phone)
         if (sess == null) {
             out.add("$label：需要重新检测（会话过期）")
@@ -301,6 +309,16 @@ fun SignScreen(modifier: Modifier = Modifier) {
     var errors by remember { mutableStateOf<List<String>>(emptyList()) }
     var log by remember { mutableStateOf<List<String>>(emptyList()) }
     var showAdd by remember { mutableStateOf(false) }
+    var selected by remember {
+        mutableStateOf(
+            run {
+                val all = accounts.map { it.phone }
+                val saved = prefs.getStringSet(K_SIGN_SELECTED, null)
+                if (saved == null) all.toSet() else all.filter { it in saved }.toSet()
+            }
+        )
+    }
+    var editingNote by remember { mutableStateOf<SignAccount?>(null) }
     val sessions = remember { ConcurrentHashMap<String, AccountSession>() }
     val signedIds = remember { HashSet<String>() }
     var scanTarget by remember { mutableStateOf<String?>(null) }
@@ -369,10 +387,20 @@ fun SignScreen(modifier: Modifier = Modifier) {
         saveSignAccounts(prefs, list)
     }
 
+    fun selectPhones(set: Set<String>) {
+        selected = set
+        prefs.edit().putStringSet(K_SIGN_SELECTED, set).apply()
+    }
+
     fun runScan(autoMode: Boolean) {
         if (checking || signing) return
         if (accounts.isEmpty()) {
             progress = "先在下面添加一个学习通账号"
+            return
+        }
+        val chosen = accounts.filter { it.phone in selected }
+        if (chosen.isEmpty()) {
+            progress = "先勾选要代签的账号"
             return
         }
         checking = true
@@ -381,7 +409,7 @@ fun SignScreen(modifier: Modifier = Modifier) {
         scope.launch {
             try {
                 val outcome = withContext(Dispatchers.IO) {
-                    scanSign(accounts, sessions) { m ->
+                    scanSign(chosen, sessions) { m ->
                         scope.launch { progress = m }
                     }
                 }
@@ -399,8 +427,12 @@ fun SignScreen(modifier: Modifier = Modifier) {
                     }
                 }
                 if (autoMode) {
-                    val todo = outcome.hits.filter {
-                        it.activity.otherId == 0 && it.activity.activeId !in signedIds
+                    val chosenPhones = chosen.map { it.phone }.toSet()
+                    val todo = outcome.hits.mapNotNull { h ->
+                        val p = h.phones.filter { it in chosenPhones }
+                        if (p.isEmpty() || h.activity.otherId != 0 ||
+                            h.activity.activeId in signedIds
+                        ) null else h.copy(phones = p)
                     }
                     if (todo.isNotEmpty()) {
                         val lines = ArrayList<String>()
@@ -423,11 +455,17 @@ fun SignScreen(modifier: Modifier = Modifier) {
 
     fun doSign(hit: SignHit, input: SignInput) {
         if (signing || checking) return
+        val phones = hit.phones.filter { it in selected }
+        if (phones.isEmpty()) {
+            log = listOf("没有勾选可签的账号")
+            return
+        }
+        val h = hit.copy(phones = phones)
         signing = true
         log = emptyList()
         scope.launch {
             try {
-                val r = performSign(hit, input, accounts, sessions)
+                val r = performSign(h, input, accounts, sessions)
                 log = r
                 if (r.any { it.contains("签到成功") }) signedIds.add(hit.activity.activeId)
             } catch (e: Exception) {
@@ -448,6 +486,11 @@ fun SignScreen(modifier: Modifier = Modifier) {
         }
     }
 
+    val visibleHits = hits.mapNotNull { h ->
+        val p = h.phones.filter { it in selected }
+        if (p.isEmpty()) null else h.copy(phones = p)
+    }
+
     LazyColumn(
         modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
@@ -458,8 +501,23 @@ fun SignScreen(modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "代签账号（${accounts.size}）",
+                    "代签账号（${selected.size}/${accounts.size}）",
                     color = c.tx, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.width(8.dp))
+                val allOn = accounts.isNotEmpty() && selected.size == accounts.size
+                Text(
+                    if (allOn) "全不选" else "全选",
+                    color = c.blue, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = accounts.isNotEmpty()) {
+                            selectPhones(
+                                if (allOn) emptySet()
+                                else accounts.map { it.phone }.toSet()
+                            )
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
@@ -483,6 +541,10 @@ fun SignScreen(modifier: Modifier = Modifier) {
             }
         } else {
             items(accounts, key = { "acc_${it.phone}" }) { a ->
+                val checked = a.phone in selected
+                fun toggle() {
+                    selectPhones(if (checked) selected - a.phone else selected + a.phone)
+                }
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -490,18 +552,45 @@ fun SignScreen(modifier: Modifier = Modifier) {
                         .clip(RoundedCornerShape(12.dp))
                         .background(c.card)
                         .border(1.dp, c.line, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            a.name.ifBlank { maskPhoneS(a.phone) },
-                            color = c.tx, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                        )
-                        if (a.name.isNotBlank()) {
-                            Text(maskPhoneS(a.phone), color = c.dim, fontSize = 11.sp)
+                    Checkbox(
+                        checked = checked,
+                        onCheckedChange = { toggle() },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = c.blue,
+                            uncheckedColor = c.dim,
+                            checkmarkColor = Color.White,
+                        ),
+                    )
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { toggle() }
+                            .padding(vertical = 4.dp),
+                    ) {
+                        val title = a.note.ifBlank {
+                            a.name.ifBlank { maskPhoneS(a.phone) }
                         }
+                        Text(
+                            title,
+                            color = c.tx, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        val parts = ArrayList<String>()
+                        if (a.note.isNotBlank() && a.name.isNotBlank()) parts.add(a.name)
+                        parts.add(maskPhoneS(a.phone))
+                        Text(parts.joinToString(" · "), color = c.dim, fontSize = 11.sp)
                     }
+                    Text(
+                        "备注", color = c.blue, fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { editingNote = a }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                    )
                     Text(
                         "删除", color = c.red, fontSize = 12.sp,
                         modifier = Modifier
@@ -509,8 +598,9 @@ fun SignScreen(modifier: Modifier = Modifier) {
                             .clickable {
                                 sessions.remove(a.phone)
                                 updateAccounts(accounts.filter { it.phone != a.phone })
+                                selectPhones(selected - a.phone)
                             }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
                     )
                 }
             }
@@ -572,7 +662,7 @@ fun SignScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        items(hits, key = { "hit_${it.activity.activeId}" }) { hit ->
+        items(visibleHits, key = { "hit_${it.activity.activeId}" }) { hit ->
             key(hit.activity.activeId) {
                 SignHitCard(
                     hit = hit,
@@ -614,6 +704,7 @@ fun SignScreen(modifier: Modifier = Modifier) {
     if (showAdd) {
         var ph by remember { mutableStateOf("") }
         var pw by remember { mutableStateOf("") }
+        var note by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showAdd = false },
             containerColor = c.card,
@@ -637,20 +728,72 @@ fun SignScreen(modifier: Modifier = Modifier) {
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = note, onValueChange = { note = it },
+                        label = { Text("备注（可选）") },
+                        placeholder = { Text("比如：室友小王") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     val p = ph.trim()
                     if (p.length >= 5 && pw.isNotBlank()) {
-                        val list = accounts.filter { it.phone != p } + SignAccount(p, pw.trim())
+                        val old = accounts.firstOrNull { it.phone == p }
+                        val list = accounts.filter { it.phone != p } + SignAccount(
+                            phone = p,
+                            password = pw.trim(),
+                            name = old?.name ?: "",
+                            note = note.trim(),
+                        )
                         updateAccounts(list)
+                        selectPhones(selected + p)
                         showAdd = false
                     }
                 }) { Text("保存", color = c.blue, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { showAdd = false }) { Text("取消", color = c.dim) }
+            },
+        )
+    }
+
+    editingNote?.let { acc ->
+        var text by remember(acc.phone) { mutableStateOf(acc.note) }
+        AlertDialog(
+            onDismissRequest = { editingNote = null },
+            containerColor = c.card,
+            title = { Text("备注", color = c.tx, fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(
+                        maskPhoneS(acc.phone) + (if (acc.name.isNotBlank()) " · ${acc.name}" else ""),
+                        color = c.dim, fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = text, onValueChange = { text = it },
+                        label = { Text("备注") },
+                        placeholder = { Text("比如：室友小王") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val list = accounts.map {
+                        if (it.phone == acc.phone) it.copy(note = text.trim()) else it
+                    }
+                    updateAccounts(list)
+                    editingNote = null
+                }) { Text("保存", color = c.blue, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingNote = null }) { Text("取消", color = c.dim) }
             },
         )
     }
@@ -716,7 +859,8 @@ private fun SignHitCard(
         Text(a.name, color = c.tx, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         val names = hit.phones.map { p ->
-            accounts.firstOrNull { it.phone == p }?.name?.ifBlank { null } ?: maskPhoneS(p)
+            val acc = accounts.firstOrNull { it.phone == p }
+            acc?.note?.ifBlank { null } ?: acc?.name?.ifBlank { null } ?: maskPhoneS(p)
         }
         Text(
             "可签账号（${hit.phones.size}）：${names.joinToString("、")}",
