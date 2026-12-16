@@ -79,6 +79,7 @@ class Session {
         url: String,
         form: Map<String, String>? = null,
         referer: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 15000
@@ -89,6 +90,7 @@ class Session {
         conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
         referer?.let { conn.setRequestProperty("Referer", it) }
         cookieHeader()?.let { conn.setRequestProperty("Cookie", it) }
+        extraHeaders.forEach { (k, v) -> conn.setRequestProperty(k, v) }
 
         if (form != null) {
             conn.doOutput = true
@@ -121,6 +123,7 @@ class Session {
         contentType: String,
         bytes: ByteArray,
         referer: String? = null,
+        fields: Map<String, String> = emptyMap(),
     ): String {
         val boundary = "----CxTodoBoundary" + System.nanoTime()
         val conn = URL(url).openConnection() as HttpURLConnection
@@ -134,6 +137,11 @@ class Session {
         cookieHeader()?.let { conn.setRequestProperty("Cookie", it) }
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
 
+        val textParts = fields.entries.joinToString("") { (k, v) ->
+            "--$boundary\r\n" +
+                    "Content-Disposition: form-data; name=\"$k\"\r\n\r\n" +
+                    "$v\r\n"
+        }.toByteArray(Charsets.UTF_8)
         val head = ("--$boundary\r\n" +
                 "Content-Disposition: form-data; name=\"$field\"; filename=\"$fileName\"\r\n" +
                 "Content-Type: $contentType\r\n\r\n").toByteArray(Charsets.UTF_8)
@@ -141,6 +149,7 @@ class Session {
 
         try {
             conn.outputStream.use { out ->
+                out.write(textParts)
                 out.write(head)
                 out.write(bytes)
                 out.write(tail)
