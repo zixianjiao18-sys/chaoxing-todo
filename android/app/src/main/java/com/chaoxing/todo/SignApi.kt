@@ -1,7 +1,10 @@
 package com.chaoxing.todo
 
+import android.util.Base64
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.UUID
 
 /**
  * 学习通签到接口（按 HEDBS/chaoxing-sign 的实现移植）
@@ -63,6 +66,14 @@ class SignApi(val api: ChaoxingApi) {
 
     var displayName: String = ""
         private set
+
+    /** 设备指纹：App 里由 CLIENT_DEVICE_FLAG 提供；没有时用稳定随机串（同参考实现） */
+    private val deviceCode: String by lazy {
+        val seed = UUID.randomUUID().toString().replace("-", "") +
+                UUID.randomUUID().toString().replace("-", "")
+        val raw = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray())
+        Base64.encodeToString(raw + raw, Base64.NO_WRAP)
+    }
 
     private fun enc(s: String): String =
         URLEncoder.encode(s, "UTF-8").replace("+", "%20")
@@ -219,18 +230,26 @@ class SignApi(val api: ChaoxingApi) {
 
         val form = linkedMapOf(
             "activeId" to a.activeId,
+            "courseId" to a.courseId,
             "uid" to uid,
             "clientip" to "",
-            "useragent" to UA,
+            "useragent" to "",
             "latitude" to "-1",
             "longitude" to "-1",
             "appType" to "15",
             "fid" to fid,
             "objectId" to objectId,
             "name" to name,
+            "validate" to "",
+            "deviceCode" to deviceCode,
             "photoResult" to photoResult,
         )
-        return session.request("$SIGN_BASE/pptSign/stuSignajax", form = form).trim()
+        return session.request(
+            "$SIGN_BASE/pptSign/stuSignajax",
+            form = form,
+            referer = "$SIGN_BASE/newsign/preSign",
+            extraHeaders = mapOf("X-Requested-With" to "XMLHttpRequest"),
+        ).trim()
     }
 
     fun signQrcode(
@@ -308,7 +327,7 @@ class SignApi(val api: ChaoxingApi) {
             ?: ""
         if (puid.isBlank()) throw RuntimeException("缺少 UID")
 
-        val url = "https://pan-yz.chaoxing.com/upload?puid=${enc(puid)}&_token=${enc(token)}"
+        val url = "https://pan-yz.chaoxing.com/upload?_from=mobilelearn&_token=${enc(token)}"
         val body = session.upload(
             url = url,
             field = "file",
@@ -316,6 +335,7 @@ class SignApi(val api: ChaoxingApi) {
             contentType = "image/jpeg",
             bytes = bytes,
             referer = "https://pan-yz.chaoxing.com/",
+            fields = mapOf("puid" to puid),
         )
         val j = runCatching { JSONObject(body) }.getOrNull()
         val oid = j?.optString("objectid").orEmpty()
