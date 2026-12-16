@@ -872,6 +872,12 @@ private fun MineScreen(
                 Spacer(Modifier.height(10.dp))
                 Text("小酱学习帮 ${BuildConfig.VERSION_NAME}", color = c.dim, fontSize = 13.sp)
                 Spacer(Modifier.height(4.dp))
+                Text(
+                    "构建于 " + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                        .format(Date(BuildConfig.BUILD_TIME)),
+                    color = c.dim, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(4.dp))
                 Text("数据来自学习通只读查询 · 更新于 $updated", color = c.dim, fontSize = 12.sp)
                 Spacer(Modifier.height(4.dp))
                 Text("账号密码只存在本机，不经过任何服务器", color = c.dim, fontSize = 12.sp)
