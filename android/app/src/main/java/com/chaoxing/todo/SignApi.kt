@@ -199,11 +199,38 @@ class SignApi(val api: ChaoxingApi) {
         return session.request(url).trim()
     }
 
+    /**
+     * 拍照签到提交。
+     *
+     * 必须带 photoResult，否则服务端报 photoAuthError_PCR007（照片鉴权失败）。
+     * H5 里是 PHOTO_RESULT = JSON.stringify(object)，而 object 形如
+     *   {"files":"[{\"name\":\"x.jpg\",\"objectid\":\"...\",\"type\":\"jpg\"}]"}
+     * 注意 files 的值是一段 JSON 字符串，不是数组 —— 少这一层会校验不过。
+     */
     fun signPhoto(a: SignActivity, name: String, objectId: String): String {
-        val url = "$SIGN_BASE/pptSign/stuSignajax?activeId=${a.activeId}&uid=${enc(uid)}&clientip=" +
-                "&useragent=&latitude=-1&longitude=-1&appType=15&fid=${enc(fid)}" +
-                "&objectId=${enc(objectId)}&name=${enc(name)}"
-        return session.request(url).trim()
+        val filesJson = org.json.JSONArray().put(JSONObject().apply {
+            put("name", "0.jpg")
+            put("objectid", objectId)
+            put("type", "jpg")
+        }).toString()
+        val photoResult = JSONObject().apply {
+            put("files", filesJson)
+        }.toString()
+
+        val form = linkedMapOf(
+            "activeId" to a.activeId,
+            "uid" to uid,
+            "clientip" to "",
+            "useragent" to UA,
+            "latitude" to "-1",
+            "longitude" to "-1",
+            "appType" to "15",
+            "fid" to fid,
+            "objectId" to objectId,
+            "name" to name,
+            "photoResult" to photoResult,
+        )
+        return session.request("$SIGN_BASE/pptSign/stuSignajax", form = form).trim()
     }
 
     fun signQrcode(
