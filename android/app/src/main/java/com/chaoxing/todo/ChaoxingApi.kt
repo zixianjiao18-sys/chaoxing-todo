@@ -13,6 +13,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
@@ -379,6 +380,60 @@ class ChaoxingApi {
         return out
     }
 
+    /**
+     * 泛雅3 的 AI 实践（activeType = 77）。
+     *
+     * 它不出现在 mooc2/work/list 的作业列表里，得单独走
+     * fanya3/s/activityList 拿 data.activeList。
+     * aiEvaluateAnswerStatus == 2 表示已完成。
+     */
+    fun aiPracticesOf(c: Course): List<Todo> {
+        val url = "https://mooc2-ans.chaoxing.com/mooc2-ans/fanya3/s/activityList" +
+                "?courseId=${c.courseid}&clazzId=${c.clazzid}&cpi=${c.cpi}"
+        val body = runCatching { session.request(url) }.getOrNull() ?: return emptyList()
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val list = root.optJSONObject("data")?.optJSONArray("activeList") ?: return emptyList()
+        val out = ArrayList<Todo>()
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+        for (i in 0 until list.length()) {
+            val a = list.optJSONObject(i) ?: continue
+            val activeType = a.optInt("activeType", a.optInt("type", 0))
+            if (activeType != 77) continue
+            val title = a.optString("nameOne").ifBlank { a.optString("name") }
+                .ifBlank { a.optString("title") }
+            if (title.isBlank()) continue
+
+            val content = runCatching { JSONObject(a.optString("content")) }.getOrNull()
+            var link = content?.optString("stuUrl").orEmpty()
+            if (link.isBlank()) {
+                val sc = runCatching {
+                    JSONObject(content?.optString("sourceConfig").orEmpty())
+                }.getOrNull()
+                val uuid = sc?.optString("publishRelationUuid").orEmpty()
+                if (uuid.isNotBlank()) {
+                    link = "https://mooc2-ans.chaoxing.com/mooc2-ans/ai-evaluate/v2/answer" +
+                            "?courseid=${c.courseid}&clazzid=${c.clazzid}&cpi=${c.cpi}" +
+                            "&publishRelationUuid=$uuid"
+                }
+            }
+            val endMs = a.optLong("endTime", 0L)
+            val due = if (endMs > 0L) fmt.format(Date(endMs)) else ""
+            val done = a.optInt("aiEvaluateAnswerStatus", 0) == 2
+            out.add(
+                Todo(
+                    course = c.name,
+                    title = title,
+                    due = due,
+                    end = "",
+                    kind = "AI实践",
+                    status = if (done) "已完成" else "AI实践",
+                    url = link,
+                )
+            )
+        }
+        return out
+    }
+
     /** 作业详情页里的「作答时间 A 至 B」→ B 就是截止时间 */
     private fun deadlineOf(url: String): String {
         val text = stripTags(session.request(url))
@@ -438,7 +493,8 @@ class ChaoxingApi {
         val parts = cs.map { c ->
             async(Dispatchers.IO) {
                 sem.withPermit {
-                    val rows = runCatching { homeworkOf(c) }.getOrDefault(emptyList())
+                    val rows = runCatching { homeworkOf(c) }.getOrDefault(emptyList()) +
+                            runCatching { aiPracticesOf(c) }.getOrDefault(emptyList())
                     onProgress(counter.incrementAndGet(), total, c.name)
                     rows
                 }
