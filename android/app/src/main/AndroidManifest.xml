@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- vivo OriginOS 桌面角标系统 API 权限 -->
+    <uses-permission android:name="com.vivo.notification.permission.BADGE_ICON" />
 
     <!-- Android 11+ 查包需要声明，否则检测不到学习通 App -->
     <queries>
