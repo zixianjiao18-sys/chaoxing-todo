@@ -93,6 +93,9 @@ private const val K_PWD = "pwd"
 private const val K_CACHE = "cache"
 private const val K_LAST_FETCH = "last_fetch"
 private const val K_THEME = "theme"          // auto / light / dark
+private const val K_SEEN_KEYS = "seen_keys"       // 已经见过的作业/考试 key
+private const val K_UNREAD_HW = "unread_hw"       // 新出现、还没看的作业 key
+private const val K_UNREAD_EXAM = "unread_exam"   // 新出现、还没看的考试 key
 
 /** 缓存新鲜多久就不再自动重抓（用户下拉仍会强制刷新） */
 private const val FRESH_MS = 30 * 60 * 1000L
@@ -156,6 +159,11 @@ internal val LocalColors = staticCompositionLocalOf { DarkColors }
 
 // ───────────────────────── 模型 ─────────────────────────
 data class Payload(val updated: String, val hw: List<Todo>, val exam: List<Todo>)
+
+/** 未读角标去重 key：作业看课程+标题+截止，考试看标题+起止 */
+private fun todoKey(t: Todo): String =
+    if (t.isExam) "E|${t.title}|${t.due}|${t.end}"
+    else "H|${t.course}|${t.title}|${t.due}"
 
 private data class Entry(val t: Todo, val left: Long, val over: Boolean)
 
@@ -340,6 +348,26 @@ private fun AppContent(
     var note by remember { mutableStateOf<String?>(null) }
     var tab by remember { mutableStateOf(0) }          // 0 作业 / 1 考试 / 2 签到 / 3 我的
     var showLogout by remember { mutableStateOf(false) }
+    var unreadHw by remember {
+        mutableStateOf(prefs.getStringSet(K_UNREAD_HW, emptySet())?.toSet() ?: emptySet())
+    }
+    var unreadExam by remember {
+        mutableStateOf(prefs.getStringSet(K_UNREAD_EXAM, emptySet())?.toSet() ?: emptySet())
+    }
+
+    // 进到哪个列表页，就算把那个页的新内容看过了（微信那样：看完数字就消失）
+    LaunchedEffect(tab) {
+        when (tab) {
+            0 -> if (unreadHw.isNotEmpty()) {
+                unreadHw = emptySet()
+                prefs.edit().putStringSet(K_UNREAD_HW, emptySet()).apply()
+            }
+            1 -> if (unreadExam.isNotEmpty()) {
+                unreadExam = emptySet()
+                prefs.edit().putStringSet(K_UNREAD_EXAM, emptySet()).apply()
+            }
+        }
+    }
 
     var calOk by remember { mutableStateOf(CalendarSync.hasPermission(ctx)) }
     var calNote by remember { mutableStateOf<String?>(null) }
@@ -396,6 +424,29 @@ private fun AppContent(
                     .putString(K_CACHE, payload.toJson())
                     .putLong(K_LAST_FETCH, System.currentTimeMillis())
                     .apply()
+
+                // 找出这次新出现的未完成作业/考试 → 未读角标；已经进到那个列表页就算看过
+                val seenBefore = prefs.getStringSet(K_SEEN_KEYS, emptySet())?.toSet() ?: emptySet()
+                val allKeys = (res.homework + res.exams).map { todoKey(it) }.toSet()
+                val newKeys = if (seenBefore.isEmpty()) emptySet() else allKeys - seenBefore
+                val pendingKeys = (res.homework + res.exams)
+                    .filter { it.isTodo }.map { todoKey(it) }.toSet()
+                val prevUnread = (prefs.getStringSet(K_UNREAD_HW, emptySet()) ?: emptySet()) +
+                        (prefs.getStringSet(K_UNREAD_EXAM, emptySet()) ?: emptySet())
+                val unreadAll = prevUnread.intersect(pendingKeys) +
+                        newKeys.filter { it in pendingKeys }
+                val unreadAll = prevUnread.intersect(pendingKeys) +
+                        newKeys.filter { it in pendingKeys }
+                val uh = unreadAll.filter { it.startsWith("H|") }.toSet()
+                val ue = unreadAll.filter { it.startsWith("E|") }.toSet()
+                unreadHw = uh
+                unreadExam = ue
+                prefs.edit()
+                    .putStringSet(K_SEEN_KEYS, seenBefore + allKeys)
+                    .putStringSet(K_UNREAD_HW, uh)
+                    .putStringSet(K_UNREAD_EXAM, ue)
+                    .apply()
+
                 loggedIn = true
                 note = "本学期 ${res.courseCount} 门课 · " +
                         "${res.homework.size} 项作业、${res.exams.size} 场考试"
@@ -437,12 +488,10 @@ private fun AppContent(
         updateInfo = withContext(Dispatchers.IO) { Updater.check(ctx) }
     }
 
-    // 桌面图标角标：未完成的作业 + 考试数量
-    val badgeNum = data?.let { p ->
-        p.hw.count { !it.isFinished } + p.exam.count { !it.isFinished }
-    }
+    // 桌面图标角标 = 没看过的新内容数量（和微信一样，看完清零）
+    val badgeNum = unreadHw.size + unreadExam.size
     LaunchedEffect(badgeNum) {
-        withContext(Dispatchers.IO) { LauncherBadge.set(ctx, badgeNum ?: 0) }
+        withContext(Dispatchers.IO) { LauncherBadge.set(ctx, badgeNum) }
     }
 
     if (!loggedIn) {
@@ -688,8 +737,18 @@ private fun AppContent(
             )
         }
 
-        // 底部导航
-        BottomNav(tab, hwOpen, examOpen) { tab = it }
+        // 底部导航（角标 = 未读的新内容数）
+        BottomNav(tab, unreadHw.size, unreadExam.size) { newTab ->
+            if (newTab == 0 && unreadHw.isNotEmpty()) {
+                unreadHw = emptySet()
+                prefs.edit().putStringSet(K_UNREAD_HW, emptySet()).apply()
+            }
+            if (newTab == 1 && unreadExam.isNotEmpty()) {
+                unreadExam = emptySet()
+                prefs.edit().putStringSet(K_UNREAD_EXAM, emptySet()).apply()
+            }
+            tab = newTab
+        }
     }
 
     if (showLogout) {
@@ -706,7 +765,10 @@ private fun AppContent(
             confirmButton = {
                 TextButton(onClick = {
                     showLogout = false
-                    prefs.edit().remove(K_PHONE).remove(K_PWD).remove(K_CACHE).apply()
+                    prefs.edit().remove(K_PHONE).remove(K_PWD).remove(K_CACHE)
+                        .remove(K_SEEN_KEYS).remove(K_UNREAD_HW).remove(K_UNREAD_EXAM).apply()
+                    unreadHw = emptySet()
+                    unreadExam = emptySet()
                     phone = ""
                     pwd = ""
                     data = null
