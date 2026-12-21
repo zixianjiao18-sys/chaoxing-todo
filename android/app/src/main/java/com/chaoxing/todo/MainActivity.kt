@@ -435,8 +435,6 @@ private fun AppContent(
                         (prefs.getStringSet(K_UNREAD_EXAM, emptySet()) ?: emptySet())
                 val unreadAll = prevUnread.intersect(pendingKeys) +
                         newKeys.filter { it in pendingKeys }
-                val unreadAll = prevUnread.intersect(pendingKeys) +
-                        newKeys.filter { it in pendingKeys }
                 val uh = unreadAll.filter { it.startsWith("H|") }.toSet()
                 val ue = unreadAll.filter { it.startsWith("E|") }.toSet()
                 unreadHw = uh
