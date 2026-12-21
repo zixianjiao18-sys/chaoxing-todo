@@ -21,9 +21,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -435,6 +437,14 @@ private fun AppContent(
         updateInfo = withContext(Dispatchers.IO) { Updater.check(ctx) }
     }
 
+    // 桌面图标角标：未完成的作业 + 考试数量
+    val badgeNum = data?.let { p ->
+        p.hw.count { !it.isFinished } + p.exam.count { !it.isFinished }
+    }
+    LaunchedEffect(badgeNum) {
+        withContext(Dispatchers.IO) { LauncherBadge.set(ctx, badgeNum ?: 0) }
+    }
+
     if (!loggedIn) {
         LoginScreen(
             phone = phone,
@@ -746,21 +756,25 @@ private fun NavItem(
         modifier.clickable { onClick() }.padding(vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(icon, fontSize = 17.sp)
+        Box(contentAlignment = Alignment.Center) {
+            Text(icon, fontSize = 19.sp)
             if (count != null && count > 0) {
-                Spacer(Modifier.width(4.dp))
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) accent.copy(alpha = 0.22f) else c.chipOn)
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                        .align(Alignment.TopEnd)
+                        .offset(x = 10.dp, y = (-5).dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFFFA5151))
+                        .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        count.toString(),
-                        color = if (selected) accent else c.dim,
+                        if (count > 99) "99+" else count.toString(),
+                        color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
+                        lineHeight = 12.sp,
                     )
                 }
             }
@@ -881,6 +895,11 @@ private fun MineScreen(
                 Text("数据来自学习通只读查询 · 更新于 $updated", color = c.dim, fontSize = 12.sp)
                 Spacer(Modifier.height(4.dp))
                 Text("账号密码只存在本机，不经过任何服务器", color = c.dim, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "桌面角标需在系统里开启：设置 → 通知与状态栏 → 应用通知管理 → 小酱学习帮 → 桌面图标角标",
+                    color = c.dim, fontSize = 12.sp,
+                )
             }
         }
     }
